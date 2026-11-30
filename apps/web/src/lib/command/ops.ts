@@ -173,7 +173,7 @@ export async function decidePost(supabase: SupabaseClient, businessId: string, a
   return { status };
 }
 
-const CALENDAR_STATUSES = new Set(['draft', 'scheduled', 'published', 'cancelled']);
+const CALENDAR_STATUSES = new Set(['draft', 'in_review', 'scheduled', 'published', 'cancelled']);
 
 /** nexus_set_calendar_status's backing op — takes the literal
  * calendar_entries.status value directly, unlike decidePost's

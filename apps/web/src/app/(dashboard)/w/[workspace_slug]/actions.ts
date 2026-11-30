@@ -6,6 +6,8 @@ import { Node, NodeType, CreateNodePayload, Block, BlockType, Teamspace } from '
 import { extractMentions, stringifyTiptap } from '@/lib/extractMentions';
 import { toUserError } from '@/lib/user-error';
 import { safeFetchText, UnsafeUrlError } from '@/lib/net/safe-fetch';
+import { decideStatusChange, isApprover as isCalendarApprover, isCalendarStatus, type CalendarStatus } from '@/lib/calendar/approval';
+import { calendarApproverIds, sendCalendarNotification } from '@/lib/calendar/notify';
 
 /**
  * Invalidates the workspace shell (sidebar tree) only — never the whole app.
@@ -691,6 +693,15 @@ export async function addComment(threadId: string, content: unknown) {
     commenterId: user.id,
   }).catch(err => console.error('[Comment] notifyMentions failed:', err));
 
+  // On a content-calendar post, the assignee hears about every comment
+  // (mentions are emailed above, so a mentioned assignee isn't emailed twice).
+  notifyCalendarAssignee({
+    threadId,
+    commentId: (data as { id: string }).id,
+    commentContent: safeContent,
+    commenterId: user.id,
+  }).catch(err => console.error('[Comment] notifyCalendarAssignee failed:', err));
+
   return { data, error: null };
 }
 
@@ -1027,14 +1038,34 @@ export async function createCalendarEntry(payload: {
   title: string;
   publish_date: string; // 'YYYY-MM-DD'
   teamspace_id?: string | null;
-  status?: 'draft' | 'scheduled' | 'published' | 'cancelled';
+  status?: CalendarStatus;
   platform?: string | null;
   notes?: string | null;
   properties?: Record<string, unknown>;
+  assigned_to?: string | null;
 }) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { error: 'Not authenticated' };
+
+  // A new post starts as a draft as far as approval goes: creating it straight
+  // into Approved, Scheduled or Published follows the same rules as moving it.
+  if (payload.status && payload.status !== 'draft') {
+    if (!isCalendarStatus(payload.status)) return { error: 'Unknown status' };
+    const svc = (await import('@/lib/supabase/service')).createServiceClient();
+    const [{ data: member }, { data: biz }] = await Promise.all([
+      supabase.from('business_members').select('role').eq('business_id', payload.business_id).eq('user_id', user.id).maybeSingle(),
+      svc.from('businesses').select('calendar_approver_ids').eq('id', payload.business_id).single(),
+    ]);
+    const approverIds = (biz?.calendar_approver_ids as string[] | null) ?? [];
+    const decision = decideStatusChange({
+      from: 'draft',
+      to: payload.status,
+      isApprover: isCalendarApprover({ approverIds, userId: user.id, role: member?.role as string | undefined }),
+      approversConfigured: approverIds.length > 0,
+    });
+    if (!decision.ok) return { error: decision.error };
+  }
 
   try {
     // Step 1 – create the backing document node
@@ -1069,6 +1100,7 @@ export async function createCalendarEntry(payload: {
         platform: payload.platform ?? null,
         notes: payload.notes ?? null,
         properties: payload.properties ?? {},
+        assigned_to: payload.assigned_to ?? null,
       })
       .select('*, node:nodes(id, title, icon, type)')
       .single();
@@ -1081,6 +1113,19 @@ export async function createCalendarEntry(payload: {
     }
 
     console.log(`[Calendar] Entry created: ${entry.id} → node ${node.id}`);
+    if (payload.assigned_to && payload.assigned_to !== user.id) {
+      await sendCalendarNotification({
+        kind: 'assigned',
+        businessId: payload.business_id,
+        entryId: entry.id,
+        nodeId: node.id,
+        postTitle: node.title,
+        recipientUserIds: [payload.assigned_to],
+        headline: 'You were given this post on the content calendar.',
+        facts: [`Publish date: ${payload.publish_date}`, ...(payload.platform ? [`Platform: ${payload.platform}`] : [])],
+        dedupeKey: `${entry.id}:assigned:${payload.assigned_to}`,
+      });
+    }
     revalidateWorkspace();
     return { data: entry };
   } catch (err: any) {
@@ -1091,23 +1136,68 @@ export async function createCalendarEntry(payload: {
 
 
 /**
- * Updates fields of a calendar entry (status, platform, notes, publish_date, properties).
+ * Updates fields of a calendar entry (status, platform, notes, publish_date,
+ * properties, assignee). Status changes follow the approval rules in
+ * lib/calendar/approval.ts, and send the emails those rules call for.
  */
 export async function updateCalendarEntry(
   id: string,
   updates: {
     publish_date?: string;
-    status?: 'draft' | 'scheduled' | 'published' | 'cancelled';
+    status?: CalendarStatus;
     platform?: string | null;
     notes?: string | null;
     properties?: Record<string, unknown>;
+    assigned_to?: string | null;
   }
 ) {
   const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: 'Not authenticated' };
+
+  const { data: current, error: curErr } = await supabase
+    .from('calendar_entries')
+    .select('id, business_id, node_id, status, assigned_to, publish_date, platform, notes, node:nodes(title, created_by)')
+    .eq('id', id)
+    .single();
+  if (curErr || !current) return { error: curErr?.message ?? 'Calendar entry not found' };
+
+  const patch: Record<string, unknown> = {};
+  for (const k of ['publish_date', 'platform', 'notes', 'properties', 'assigned_to'] as const) {
+    if (updates[k] !== undefined) patch[k] = updates[k];
+  }
+
+  let notify: 'approvers' | 'assignee' | null = null;
+  const from = current.status as CalendarStatus;
+  if (updates.status !== undefined && updates.status !== from) {
+    if (!isCalendarStatus(updates.status)) return { error: 'Unknown status' };
+    const svc = (await import('@/lib/supabase/service')).createServiceClient();
+    const [{ data: member }, { data: biz }] = await Promise.all([
+      supabase.from('business_members').select('role').eq('business_id', current.business_id).eq('user_id', user.id).maybeSingle(),
+      svc.from('businesses').select('calendar_approver_ids').eq('id', current.business_id).single(),
+    ]);
+    const approverIds = (biz?.calendar_approver_ids as string[] | null) ?? [];
+    const decision = decideStatusChange({
+      from,
+      to: updates.status,
+      isApprover: isCalendarApprover({ approverIds, userId: user.id, role: member?.role as string | undefined }),
+      approversConfigured: approverIds.length > 0,
+    });
+    if (!decision.ok) return { error: decision.error };
+    patch.status = updates.status;
+    if (decision.approval === 'set') {
+      patch.approved_by = user.id;
+      patch.approved_at = new Date().toISOString();
+    } else if (decision.approval === 'clear') {
+      patch.approved_by = null;
+      patch.approved_at = null;
+    }
+    notify = decision.notify;
+  }
 
   const { data, error } = await supabase
     .from('calendar_entries')
-    .update(updates)
+    .update(patch)
     .eq('id', id)
     .select('*, node:nodes(id, title, icon, type)')
     .single();
@@ -1116,7 +1206,96 @@ export async function updateCalendarEntry(
     console.error('[Calendar] Error updating entry:', error);
     return { error: error.message };
   }
+
+  // Emails, after the change has landed.
+  const node = current.node as unknown as { title: string | null; created_by: string | null } | null;
+  const postTitle = node?.title || 'Untitled';
+  const assignee = (patch.assigned_to as string | null | undefined) ?? (current.assigned_to as string | null);
+  const { data: me } = await supabase.from('users').select('full_name, email').eq('id', user.id).single();
+  const who = me?.full_name || me?.email?.split('@')[0] || 'Someone';
+  const facts = [`Publish date: ${data.publish_date ?? current.publish_date ?? 'not set'}`];
+  const stamp = Date.now();
+
+  if (patch.assigned_to && patch.assigned_to !== current.assigned_to) {
+    await sendCalendarNotification({
+      kind: 'assigned', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
+      recipientUserIds: [patch.assigned_to as string], excludeUserIds: [user.id],
+      headline: `${who} gave you this post on the content calendar.`, facts,
+      dedupeKey: `${id}:assigned:${patch.assigned_to}:${stamp}`,
+    });
+  }
+  if (notify === 'approvers') {
+    const svc = (await import('@/lib/supabase/service')).createServiceClient();
+    await sendCalendarNotification({
+      kind: 'review_requested', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
+      recipientUserIds: await calendarApproverIds(svc, current.business_id), excludeUserIds: [user.id],
+      headline: `${who} finished this post and it's waiting for your approval.`, facts,
+      dedupeKey: `${id}:review:${stamp}`,
+    });
+  } else if (notify === 'assignee') {
+    const approved = patch.status === 'approved';
+    await sendCalendarNotification({
+      kind: approved ? 'approved' : 'changes_requested', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
+      recipientUserIds: [assignee, node?.created_by].filter((x): x is string => Boolean(x)), excludeUserIds: [user.id],
+      headline: approved ? `${who} approved this post. It can be scheduled.` : `${who} asked for changes. The notes and comments say what.`,
+      facts,
+      quote: approved ? null : ((data.notes as string | null) ?? null),
+      dedupeKey: `${id}:${approved ? 'approved' : 'changes'}:${stamp}`,
+    });
+  }
   return { data };
+}
+
+/**
+ * Who approves posts in this workspace. Empty means ADMINs approve.
+ * Only ADMINs can change it.
+ */
+export async function setCalendarApprovers(businessId: string, userIds: string[]) {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: 'Not authenticated' };
+  const { data: member } = await supabase
+    .from('business_members').select('role').eq('business_id', businessId).eq('user_id', user.id).maybeSingle();
+  if (member?.role !== 'ADMIN') return { error: 'Only workspace admins can choose approvers.' };
+
+  const ids = [...new Set(userIds)];
+  if (ids.length > 0) {
+    const { data: members } = await supabase
+      .from('business_members').select('user_id').eq('business_id', businessId).in('user_id', ids);
+    if ((members ?? []).length !== ids.length) return { error: 'Approvers must be members of this workspace.' };
+  }
+  const svc = (await import('@/lib/supabase/service')).createServiceClient();
+  const { error } = await svc.from('businesses').update({ calendar_approver_ids: ids }).eq('id', businessId);
+  if (error) return { error: error.message };
+  return { success: true };
+}
+
+/**
+ * Members (for the assignee picker), the approver list, and whether the
+ * signed-in user can approve and manage approvers.
+ */
+export async function getCalendarTeam(businessId: string) {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { members: [], approverIds: [], canApprove: false, isAdmin: false };
+  const { data: rows } = await supabase
+    .from('business_members')
+    .select('user_id, role, users:user_id(full_name, email)')
+    .eq('business_id', businessId);
+  const members = (rows ?? []).map((r) => {
+    const u = r.users as unknown as { full_name: string | null; email: string | null } | null;
+    return { id: r.user_id as string, role: r.role as string, name: u?.full_name || u?.email?.split('@')[0] || 'Member' };
+  });
+  const svc = (await import('@/lib/supabase/service')).createServiceClient();
+  const { data: biz } = await svc.from('businesses').select('calendar_approver_ids').eq('id', businessId).single();
+  const approverIds = (biz?.calendar_approver_ids as string[] | null) ?? [];
+  const role = members.find((m) => m.id === user.id)?.role;
+  return {
+    members,
+    approverIds,
+    canApprove: isCalendarApprover({ approverIds, userId: user.id, role }),
+    isAdmin: role === 'ADMIN',
+  };
 }
 
 /**
@@ -1334,4 +1513,37 @@ export async function importFromURL(url: string): Promise<{
       error: timedOut ? 'That page took too long to respond.' : 'Couldn’t fetch that page.',
     };
   }
+}
+
+
+async function notifyCalendarAssignee(opts: {
+  threadId: string;
+  commentId: string;
+  commentContent: unknown;
+  commenterId: string;
+}): Promise<void> {
+  const supabase = await createClient();
+  const { data: thread } = await supabase.from('comment_threads').select('node_id').eq('id', opts.threadId).single();
+  if (!thread) return;
+  const { data: entry } = await supabase
+    .from('calendar_entries')
+    .select('id, business_id, node_id, assigned_to, node:nodes(title)')
+    .eq('node_id', thread.node_id)
+    .maybeSingle();
+  if (!entry?.assigned_to || entry.assigned_to === opts.commenterId) return;
+  if (extractMentions(opts.commentContent).includes(entry.assigned_to as string)) return;
+  const { data: commenter } = await supabase.from('users').select('full_name, email').eq('id', opts.commenterId).single();
+  const who = commenter?.full_name || commenter?.email?.split('@')[0] || 'Someone';
+  await sendCalendarNotification({
+    kind: 'comment',
+    businessId: entry.business_id as string,
+    entryId: entry.id as string,
+    nodeId: entry.node_id as string,
+    postTitle: ((entry.node as unknown as { title: string | null } | null)?.title) || 'Untitled',
+    recipientUserIds: [entry.assigned_to as string],
+    excludeUserIds: [opts.commenterId],
+    headline: `${who} commented on your post.`,
+    quote: stringifyTiptap(opts.commentContent),
+    dedupeKey: `${opts.commentId}:comment`,
+  });
 }

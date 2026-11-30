@@ -1,5 +1,6 @@
 'use client';
 
+import { STATUS_OPTIONS } from '@/lib/calendar/approval';
 import React, { useState, useTransition, useRef, useEffect } from 'react';
 import {
   X,
@@ -35,12 +36,6 @@ interface Props {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const STATUS_OPTIONS = [
-  { value: 'draft',     label: 'Draft',     dot: 'bg-foreground/30', bg: 'bg-foreground/[0.08]', text: 'text-foreground/60' },
-  { value: 'scheduled', label: 'Scheduled', dot: 'bg-amber-400',     bg: 'bg-amber-500/15',      text: 'text-amber-500' },
-  { value: 'published', label: 'Published', dot: 'bg-green-400',     bg: 'bg-green-500/15',      text: 'text-green-400' },
-  { value: 'cancelled', label: 'Cancelled', dot: 'bg-red-400',       bg: 'bg-red-500/15',        text: 'text-red-400' },
-];
 
 const PROPERTY_TYPES = [
   { type: 'text',     Icon: AlignLeft,   label: 'Text' },

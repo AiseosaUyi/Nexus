@@ -283,3 +283,53 @@ export async function sendSignupConfirmationEmail({
 export function isEmailConfigured(): boolean {
   return Boolean(process.env.BREVO_API_KEY && process.env.BREVO_SENDER_EMAIL);
 }
+
+/**
+ * Content-calendar notification: assigned, review requested, approved,
+ * changes needed, due tomorrow, overdue. Same layout as the other emails.
+ */
+export async function sendCalendarEmail({
+  to,
+  toName,
+  workspaceName,
+  subjectLabel,
+  postTitle,
+  headline,
+  facts = [],
+  quote,
+  ctaLabel,
+  ctaUrl,
+}: {
+  to: string;
+  toName?: string;
+  workspaceName: string;
+  subjectLabel: string;
+  postTitle: string;
+  headline: string;
+  facts?: string[];
+  quote?: string | null;
+  ctaLabel: string;
+  ctaUrl: string;
+}): Promise<SendResult> {
+  const factsHtml = facts
+    .map((f) => `<div style="margin:4px 0;color:#555;font-size:14px;">${escapeHtml(f)}</div>`)
+    .join('');
+  const quoteHtml = quote?.trim()
+    ? `<blockquote style="margin:14px 0 0;padding:14px 18px;background:#f6f6f6;border-left:3px solid #111;border-radius:0 8px 8px 0;color:#333;font-size:14px;line-height:1.55;">${escapeHtml(quote.trim().slice(0, 600))}</blockquote>`
+    : '';
+  const html = renderEmailLayout({
+    preheader: `${subjectLabel}: ${postTitle}`,
+    headline: escapeHtml(postTitle),
+    bodyHtml: `<div style="margin:0 0 12px;">${escapeHtml(headline)}</div>${factsHtml}${quoteHtml}`,
+    ctaLabel,
+    ctaUrl,
+    footerNote: `You get this because you're on this post in ${escapeHtml(workspaceName)}.`,
+  });
+  return sendBrevoEmail({
+    to,
+    toName,
+    subject: `[${workspaceName}] ${subjectLabel}: ${postTitle}`.slice(0, 180),
+    html,
+    text: `${headline}\n${facts.join('\n')}${quote ? `\n"${quote}"` : ''}\n${ctaUrl}`,
+  });
+}

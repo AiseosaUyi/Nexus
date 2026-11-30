@@ -1,5 +1,6 @@
 'use client';
 
+import { STATUS_OPTIONS } from '@/lib/calendar/approval';
 import React, { useState, useRef, useEffect, useTransition } from 'react';
 import {
   X,
@@ -32,6 +33,7 @@ import dynamic from 'next/dynamic';
 import {
   createCalendarEntry,
   updateCalendarEntry,
+  getCalendarTeam,
 } from '@/app/(dashboard)/w/[workspace_slug]/actions';
 import type { CalendarEntryWithNode } from './ContentCalendar';
 
@@ -52,12 +54,6 @@ interface Props {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const STATUS_OPTIONS = [
-  { value: 'draft',     label: 'Draft',     dot: 'bg-foreground/30', bg: 'bg-foreground/[0.08]', text: 'text-foreground/60' },
-  { value: 'scheduled', label: 'Scheduled', dot: 'bg-amber-400',     bg: 'bg-amber-500/15',      text: 'text-amber-500' },
-  { value: 'published', label: 'Published', dot: 'bg-green-400',     bg: 'bg-green-500/15',      text: 'text-green-400' },
-  { value: 'cancelled', label: 'Cancelled', dot: 'bg-red-400',       bg: 'bg-red-500/15',        text: 'text-red-400' },
-];
 
 const PROPERTY_TYPES = [
   { type: 'text',        Icon: AlignLeft,  label: 'Text' },
@@ -108,6 +104,8 @@ export default function CalendarEntryModal({
   const [selectedDate, setSelectedDate] = useState(entry?.publish_date ?? date);
   const [status, setStatus]         = useState<string>(entry?.status ?? 'draft');
   const [platform, setPlatform]     = useState(entry?.platform ?? '');
+  const [assignedTo, setAssignedTo] = useState<string>(entry?.assigned_to ?? '');
+  const [team, setTeam] = useState<{ members: { id: string; name: string }[]; canApprove: boolean }>({ members: [], canApprove: false });
   const [notes, setNotes]           = useState(entry?.notes ?? '');
   const [properties, setProperties] = useState<Record<string, any>>(entry?.properties ?? {});
   const [showStatusMenu, setShowStatusMenu]       = useState(false);
@@ -127,6 +125,7 @@ export default function CalendarEntryModal({
     setTitle(entry?.node?.title ?? '');
     setSelectedDate(entry?.publish_date ?? date);
     setStatus(entry?.status ?? 'draft');
+    setAssignedTo(entry?.assigned_to ?? '');
     setPlatform(entry?.platform ?? '');
     setNotes(entry?.notes ?? '');
     setProperties(entry?.properties ?? {});
@@ -186,12 +185,38 @@ export default function CalendarEntryModal({
     return () => document.removeEventListener('mousedown', h);
   }, []);
 
+  // Members for the assignee picker, and whether this user can approve.
+  useEffect(() => {
+    if (!isOpen) return;
+    let alive = true;
+    getCalendarTeam(businessId).then((t) => {
+      if (alive) setTeam({ members: t.members, canApprove: t.canApprove });
+    });
+    return () => { alive = false; };
+  }, [isOpen, businessId]);
+
+  // Saves now (status, assignee) and undoes the change if the server refuses it,
+  // e.g. scheduling a post that hasn't been approved.
+  const saveNow = async (updates: Record<string, unknown>) => {
+    if (!entry) return;
+    triggerSaveIndicator();
+    setError(null);
+    const result = await updateCalendarEntry(entry.id, updates);
+    if (result.data) onUpdated(result.data as CalendarEntryWithNode);
+    else if (result.error) {
+      setError(result.error);
+      if ('status' in updates) setStatus(entry.status);
+      if ('assigned_to' in updates) setAssignedTo(entry.assigned_to ?? '');
+    }
+  };
+
   // Auto-save in edit mode
   const debouncedSave = useDebouncedCallback(async (updates: any) => {
     if (!entry) return;
     triggerSaveIndicator();
     const result = await updateCalendarEntry(entry.id, updates);
     if (result.data) onUpdated(result.data as CalendarEntryWithNode);
+    else if (result.error) setError(result.error);
   }, 800);
 
   // ── Handlers ──
@@ -206,6 +231,7 @@ export default function CalendarEntryModal({
         platform: platform.trim() || null,
         notes: notes.trim() || null,
         properties,
+        assigned_to: assignedTo || null,
       });
 
       if (result.data) {
@@ -394,7 +420,7 @@ export default function CalendarEntryModal({
                         key={s.value}
                         onClick={() => {
                           setStatus(s.value);
-                          update('status', s.value);
+                          if (isEditMode) saveNow({ status: s.value });
                           setShowStatusMenu(false);
                         }}
                         className={cn(
@@ -409,6 +435,31 @@ export default function CalendarEntryModal({
                   </div>
                 )}
               </div>
+
+              {/* Assignee */}
+              <div className="flex items-center gap-3 px-2 py-2 rounded-lg hover:bg-hover transition-colors">
+                <div className="flex items-center gap-2 w-36 shrink-0">
+                  <User className="w-4 h-4 text-muted" />
+                  <label htmlFor="calendar-assignee" className="text-[13px] text-muted">Assigned to</label>
+                </div>
+                <select
+                  id="calendar-assignee"
+                  value={assignedTo}
+                  onChange={(e) => {
+                    setAssignedTo(e.target.value);
+                    if (isEditMode) saveNow({ assigned_to: e.target.value || null });
+                  }}
+                  className="bg-transparent text-[13px] text-foreground outline-none cursor-pointer"
+                >
+                  <option value="">Nobody yet</option>
+                  {team.members.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                </select>
+              </div>
+              {status === 'in_review' && !team.canApprove && (
+                <p className="px-2 text-[12px] text-muted">Waiting for an approver. They got an email.</p>
+              )}
 
               {/* Platform / Tags */}
               <div className="flex items-center gap-3 px-2 py-2 rounded-lg hover:bg-hover transition-colors">
