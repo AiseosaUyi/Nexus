@@ -1,5 +1,6 @@
 'use client';
 
+import { STATUS_CONFIG, type CalendarStatus } from '@/lib/calendar/approval';
 import React, { useState, useCallback, useTransition } from 'react';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -8,6 +9,7 @@ import {
   deleteCalendarEntry,
 } from '@/app/(dashboard)/w/[workspace_slug]/actions';
 import CalendarEntryModal from './CalendarEntryModal';
+import CalendarApprovers from './CalendarApprovers';
 import { Teamspace } from '@nexus/api/schema';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -18,8 +20,11 @@ export interface CalendarEntryWithNode {
   business_id: string;
   publish_date: string; // 'YYYY-MM-DD'
   platform: string | null;
-  status: 'draft' | 'scheduled' | 'published' | 'cancelled';
+  status: CalendarStatus;
   notes: string | null;
+  assigned_to?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
   properties: Record<string, any>;
   node: { id: string; title: string; icon: string | null; type: string } | null;
 }
@@ -41,12 +46,6 @@ const MONTH_NAMES = [
 ];
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-const STATUS_CONFIG: Record<string, { label: string; dot: string; bg: string; text: string }> = {
-  draft:     { label: 'Draft',     dot: 'bg-foreground/30', bg: 'bg-foreground/[0.08]', text: 'text-foreground/50' },
-  scheduled: { label: 'Scheduled', dot: 'bg-amber-400',     bg: 'bg-amber-500/15',      text: 'text-amber-500' },
-  published: { label: 'Published', dot: 'bg-green-400',     bg: 'bg-green-500/15',      text: 'text-green-400' },
-  cancelled: { label: 'Cancelled', dot: 'bg-red-400',       bg: 'bg-red-500/15',        text: 'text-red-400' },
-};
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
@@ -174,6 +173,7 @@ export default function ContentCalendar({
             {isLoading && (
               <div className="w-4 h-4 border-2 border-cta/30 border-t-cta rounded-full animate-spin" />
             )}
+            <CalendarApprovers businessId={businessId} />
           </div>
           <div className="flex items-center gap-2">
             <button

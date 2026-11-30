@@ -4,6 +4,7 @@ import { requireToolScope, mcpToolResult, mcpToolError, type ToolHandlerExtra } 
 import { registerAuditedTool } from '@/lib/mcp/audit';
 import { createNode } from '@/lib/docs/content';
 import * as ops from '@/lib/command/ops';
+import { decideStatusChange, type CalendarStatus } from '@/lib/calendar/approval';
 
 export function registerCalendarTools(server: McpServer) {
   registerAuditedTool(
@@ -75,10 +76,10 @@ export function registerCalendarTools(server: McpServer) {
     {
       title: 'Set calendar status',
       description:
-        'Sets a calendar entry to draft/scheduled/published/cancelled, merging postUrl into properties without clobbering other keys. Mutates data.',
+        'Sets a calendar entry to draft/in_review/scheduled/published/cancelled, merging postUrl into properties without clobbering other keys. When the workspace has approvers, a post must be approved by a person before it can be scheduled or published: move it to in_review instead. Mutates data.',
       inputSchema: {
         id: z.string(),
-        status: z.enum(['draft', 'scheduled', 'published', 'cancelled']),
+        status: z.enum(['draft', 'in_review', 'scheduled', 'published', 'cancelled']),
         postUrl: z.string().optional(),
       },
     },
@@ -86,6 +87,20 @@ export function registerCalendarTools(server: McpServer) {
       const gate = requireToolScope(extra, 'calendar:write');
       if (!gate.ok) return gate.error;
       try {
+        // Agents never approve: the same rule as the app, with isApprover false.
+        const [{ data: current }, { data: biz }] = await Promise.all([
+          gate.context.db.from('calendar_entries').select('status').eq('id', id).eq('business_id', gate.context.businessId).maybeSingle(),
+          gate.context.db.from('businesses').select('calendar_approver_ids').eq('id', gate.context.businessId).single(),
+        ]);
+        if (!current) return mcpToolError('Calendar entry not found');
+        const approverIds = (biz?.calendar_approver_ids as string[] | null) ?? [];
+        const decision = decideStatusChange({
+          from: current.status as CalendarStatus,
+          to: status as CalendarStatus,
+          isApprover: false,
+          approversConfigured: approverIds.length > 0,
+        });
+        if (!decision.ok) return mcpToolError(decision.error);
         const result = await ops.setCalendarStatus(gate.context.db, gate.context.businessId, { id, status, post_url: postUrl });
         return mcpToolResult(result);
       } catch (e: any) {
