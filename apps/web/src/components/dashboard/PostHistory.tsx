@@ -6,7 +6,7 @@
 // if the parent renders it conditionally.
 
 import { useEffect, useState } from 'react';
-import { CalendarClock, CheckCircle2, Mail, MessageSquare, Plus } from 'lucide-react';
+import { CalendarClock, CheckCircle2, GitPullRequestArrow, Mail, MessageSquare, PenLine, Plus } from 'lucide-react';
 import { formatHistoryTime, type HistoryEvent, type HistoryEventKind } from '@/lib/calendar/history';
 import { getPostHistory } from '@/app/(dashboard)/w/[workspace_slug]/history-actions';
 
@@ -16,6 +16,8 @@ const ICON: Record<HistoryEventKind, typeof Plus> = {
   moved: CalendarClock,
   notified: Mail,
   commented: MessageSquare,
+  suggested: PenLine,
+  suggestion_resolved: GitPullRequestArrow,
 };
 
 export default function PostHistory({ entryId }: { entryId: string }) {

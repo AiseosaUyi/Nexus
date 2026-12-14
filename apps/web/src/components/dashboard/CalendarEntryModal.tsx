@@ -146,6 +146,7 @@ export default function CalendarEntryModal({
   const [platform, setPlatform]     = useState(entry?.platform ?? '');
   const [assignedTo, setAssignedTo] = useState<string>(entry?.assigned_to ?? '');
   const [openSuggestionCount, setOpenSuggestionCount] = useState(0);
+  const [suggestionHighlights, setSuggestionHighlights] = useState<{ id: string; text: string }[]>([]);
   const [team, setTeam] = useState<{ members: { id: string; name: string }[]; canApprove: boolean }>({ members: [], canApprove: false });
   const [notes, setNotes]           = useState(entry?.notes ?? '');
   const [bodyJSON, setBodyJSON]     = useState<any>(null);
@@ -777,16 +778,16 @@ export default function CalendarEntryModal({
           {/* Suggested edits (edit mode) */}
           {isEditMode && entry && (
             <details className="mx-8 mb-2 group/suggestions">
-              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1 flex items-center gap-1.5">
+              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
                 Suggestions
                 {openSuggestionCount > 0 && (
-                  <span className="rounded-full bg-cta text-cta-foreground px-1.5 text-[10px] font-semibold leading-4">
+                  <span className="ml-1.5 inline-block align-middle rounded-full bg-cta text-cta-foreground px-1.5 text-[10px] font-semibold leading-4">
                     {openSuggestionCount}
                   </span>
                 )}
               </summary>
               <div className="pt-2">
-                <SuggestionsPanel entryId={entry.id} onOpenCountChange={setOpenSuggestionCount} />
+                <SuggestionsPanel entryId={entry.id} onOpenCountChange={setOpenSuggestionCount} onOpenSuggestionsChange={setSuggestionHighlights} />
               </div>
             </details>
           )}
@@ -815,6 +816,8 @@ export default function CalendarEntryModal({
                     initialSnapshot={postEditor.snapshot as any}
                     userName={postEditor.userName}
                     userColor={postEditor.userColor}
+                    suggestEntryId={entry?.id}
+                    suggestionHighlights={suggestionHighlights}
                   />
                 </>
               ) : (

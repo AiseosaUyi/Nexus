@@ -3,7 +3,7 @@
 // threads) into one newest-first list. Pure (no I/O); history-actions.ts
 // fetches the rows.
 
-export type HistoryEventKind = 'created' | 'approved' | 'moved' | 'notified' | 'commented';
+export type HistoryEventKind = 'created' | 'approved' | 'moved' | 'notified' | 'commented' | 'suggested' | 'suggestion_resolved';
 
 export interface HistoryEvent {
   id: string;
@@ -23,7 +23,25 @@ export interface HistoryInput {
   notifications: { kind: string; dedupe_key: string; created_at: string }[];
   /** One per comment thread: who opened it and when. */
   threads: { id: string; created_at: string; user_id: string | null }[];
+  /** Suggested edits (migration 44); optional so older callers keep working. */
+  suggestions?: {
+    id: string;
+    author_id: string | null;
+    status: string;
+    original_text: string;
+    proposed_text: string;
+    created_at: string;
+    resolved_by: string | null;
+    resolved_at: string | null;
+  }[];
   names: Map<string, string>;
+}
+
+/** Shortened quote for a history line: first line, collapsed spaces, max `max` chars. */
+export function quote(text: string, max = 40): string {
+  const one = text.replace(/\s+/g, ' ').trim();
+  if (!one) return '(empty)';
+  return `“${one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one}”`;
 }
 
 /** Most events returned. */
@@ -118,6 +136,36 @@ export function buildPostHistory(input: HistoryInput): HistoryEvent[] {
       actorName: name(t.user_id),
       text: 'commented',
     });
+  }
+
+  for (const s of input.suggestions ?? []) {
+    const change = s.proposed_text.trim()
+      ? `${quote(s.original_text)} → ${quote(s.proposed_text)}`
+      : `remove ${quote(s.original_text)}`;
+    events.push({
+      id: `suggested:${s.id}`,
+      kind: 'suggested',
+      at: s.created_at,
+      actorName: name(s.author_id),
+      text: `suggested ${change}`,
+    });
+    if (s.resolved_at && (s.status === 'accepted' || s.status === 'rejected')) {
+      events.push({
+        id: `suggestion_resolved:${s.id}`,
+        kind: 'suggestion_resolved',
+        at: s.resolved_at,
+        actorName: name(s.resolved_by),
+        text: `${s.status} the suggestion ${quote(s.original_text, 24)}`,
+      });
+    } else if (s.resolved_at && s.status === 'stale') {
+      events.push({
+        id: `suggestion_resolved:${s.id}`,
+        kind: 'suggestion_resolved',
+        at: s.resolved_at,
+        actorName: null,
+        text: `Suggestion ${quote(s.original_text, 24)} went out of date (the text changed)`,
+      });
+    }
   }
 
   return events
