@@ -177,6 +177,7 @@ Button colors MUST use design tokens, never hardcoded `text-white`. Use `bg-cta 
 - `nexus:node-created` — optimistically adds a node to `SidebarTree` state (avoids the `router.push` + `router.refresh` conflict where refresh cancels navigation)
 - `nexus:node-deleted` — removes a node from `SidebarTree` state. Calendar create/duplicate/delete use these two events instead of `revalidatePath(..., 'layout')`, which re-rendered the whole shell (~10 DB round trips) inside the action
 - `nexus:apply-comment` / `nexus:open-comment` — wires editor comment marks to `CommentSidebar`
+- `nexus:suggestion-created` / `nexus:focus-suggestion` — the editor's Suggest toolbar and underlined suggestions (`SuggestionHighlight` extension) talk to `SuggestionsPanel` in the calendar post panel
 
 **`router.push` + `router.refresh` conflict** — calling both in the same tick causes the refresh to override the push in Next.js App Router's action queue. Pattern: dispatch `nexus:node-created` for optimistic sidebar update instead of `router.refresh()` after `router.push()`.
 
@@ -258,7 +259,7 @@ Migrations are plain SQL files in `database/migrations/` and must be applied in 
 3. Update `packages/api/schema.ts` to match
 4. Update RLS policies if needed (check `11_fix_nodes_rls.sql` for the pattern)
 
-**All migrations through `44_calendar_suggestions.sql` must be applied for the current codebase** (34 and 35 were applied to production on 2026-11-18; 37 and 38 on 2026-12-14).
+**All migrations through `45_sync_user_profile.sql` must be applied for the current codebase** (34 and 35 were applied to production on 2026-11-18; 37 and 38 on 2026-12-14).
 
 > **Production can drift from this folder.** In Nov 2026 the live `blocks` table was found with only SELECT policies (and a `check_is_business_member()` helper that isn't in any migration) — every app write was silently refused. Before trusting a policy from the repo, check the live one: `select policyname, cmd from pg_policies where tablename = '<table>';`
 
@@ -283,6 +284,7 @@ Migrations are plain SQL files in `database/migrations/` and must be applied in 
 - `42_calendar_post_results.sql` — per-post results (manual or MCP `nexus_record_post_results`); feeds `/w/<slug>/calendar/report`
 - `43_calendar_feeds.sql` — hashed tokens for the iCal feed (`/api/calendar/ical/<token>`) and the read-only share page (`/share/calendar/<token>`)
 - `44_calendar_suggestions.sql` — suggested edits on a post's text; accepting applies a Yjs diff via `lib/docs/write-doc.ts`
+- `45_sync_user_profile.sql` — keeps `public.users.full_name`/`email` in step with `auth.users` on update (signUp sets the name after the row is created) and backfills missing names
 
 > **RLS pattern, learned three times now (`11`, `23`, `32`/`33`):** in a `using (exists (select 1 from business_members bm where bm.business_id = business_id and bm.user_id = auth.uid()))` policy, the unqualified `business_id` binds to whichever table in scope has that column *closest in* — usually `bm.business_id` (a silent wrong bind, not an ambiguity error), never the outer row. Always qualify explicitly: `bm.business_id = <table>.business_id`. Exception: a policy on `business_members` checking `business_members` itself is self-referential and even the qualified form recurses (`infinite recursion detected in policy for relation business_members`) — that case needs a `SECURITY DEFINER` helper function (`is_business_member()`/`is_business_admin()`) instead, which bypasses RLS internally and breaks the cycle.
 

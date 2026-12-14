@@ -24,6 +24,7 @@ import { File } from './extensions/File';
 import { PageLink } from './extensions/PageLink';
 import { CalendarEmbed } from './extensions/CalendarEmbed';
 import { Comment } from './extensions/Comment';
+import { SuggestionHighlight, suggestionHighlightKey, type SuggestionNeedle } from './extensions/SuggestionHighlight';
 import { Mention, mentionSuggestion } from './extensions/Mention';
 import { BlockType } from '@nexus/api/schema';
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
@@ -34,7 +35,7 @@ import { SupabaseYjsProvider } from '@/lib/realtime/SupabaseYjsProvider';
 import AIPromptBar from './AIPromptBar';
 import BlockPickerPanel from './BlockPickerPanel';
 import CommentComposer, { type CommentComposerHandle } from './CommentComposer';
-import { Bold, Italic, Strikethrough, Code, Plus, MessageSquarePlus } from 'lucide-react';
+import { Bold, Italic, Strikethrough, Code, Plus, MessageSquarePlus, PenLine, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 // Walks the editor doc, collects every threadId present on a Comment mark,
@@ -64,6 +65,10 @@ interface NexusEditorProps {
   userName: string;
   userColor?: string;
   onChange?: (json: any) => void;
+  /** Calendar post this page belongs to: adds "Suggest" to the selection toolbar. */
+  suggestEntryId?: string;
+  /** Open suggested edits to underline in the text (purely visual). */
+  suggestionHighlights?: SuggestionNeedle[];
 }
 
 interface ToolbarPosition {
@@ -78,7 +83,9 @@ export default function NexusEditor({
   businessId,
   userName,
   userColor = '#b14e2c',
-  onChange
+  onChange,
+  suggestEntryId,
+  suggestionHighlights,
 }: NexusEditorProps) {
   const supabase = createClient();
   const editorRef = useRef<HTMLDivElement>(null);
@@ -88,6 +95,11 @@ export default function NexusEditor({
   const [blockPickerOpen, setBlockPickerOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerSubmitting, setComposerSubmitting] = useState(false);
+  // Inline "suggest an edit" composer (calendar posts only).
+  const [suggestDraft, setSuggestDraft] = useState<{ original: string; proposed: string; note: string } | null>(null);
+  const [suggestError, setSuggestError] = useState<string | null>(null);
+  const [suggestSubmitting, setSuggestSubmitting] = useState(false);
+  const suggestOpen = suggestDraft !== null;
   const composerRef = useRef<CommentComposerHandle>(null);
   const hoveredBlockEl = useRef<HTMLElement | null>(null);
   
@@ -247,6 +259,7 @@ export default function NexusEditor({
       File,
       PageLink,
       CalendarEmbed.configure({ businessId: businessId ?? null }),
+      SuggestionHighlight,
       Comment.configure({
         HTMLAttributes: {
           onClick: (e: any) => {
@@ -385,14 +398,62 @@ export default function NexusEditor({
     // into the textarea would dismiss the menu. Only blur-close when the
     // composer is NOT active.
     const onBlur = () => {
-      if (!composerOpen) setToolbarPos(null);
+      if (!composerOpen && !suggestOpen) setToolbarPos(null);
     };
     editor.on('blur', onBlur);
     return () => {
       editor.off('selectionUpdate', updateToolbar);
       editor.off('blur', onBlur);
     };
-  }, [editor, composerOpen]);
+  }, [editor, composerOpen, suggestOpen]);
+
+  // Push the open suggestions into the highlight plugin whenever they change.
+  const highlightKey = (suggestionHighlights ?? []).map((n) => `${n.id}:${n.text}`).join('|');
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr.setMeta(suggestionHighlightKey, suggestionHighlights ?? []));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, highlightKey]);
+
+  const openSuggest = useCallback(() => {
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    const original = editor.state.doc.textBetween(from, to, '\n').trim();
+    if (!original) return;
+    setSuggestError(null);
+    setSuggestDraft({ original, proposed: original, note: '' });
+  }, [editor]);
+
+  const cancelSuggest = useCallback(() => {
+    setSuggestDraft(null);
+    setSuggestError(null);
+    setToolbarPos(null);
+  }, []);
+
+  const submitSuggest = useCallback(async () => {
+    if (!suggestEntryId || !suggestDraft || suggestSubmitting) return;
+    if (suggestDraft.proposed === suggestDraft.original) {
+      setSuggestError('Change the text first.');
+      return;
+    }
+    setSuggestSubmitting(true);
+    setSuggestError(null);
+    try {
+      const { createSuggestion } = await import('@/app/(dashboard)/w/[workspace_slug]/suggestion-actions');
+      const res = await createSuggestion(suggestEntryId, suggestDraft.original, suggestDraft.proposed, suggestDraft.note.trim() || null);
+      if (!res.ok) {
+        setSuggestError(res.error);
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('nexus:suggestion-created', {
+        detail: { entryId: suggestEntryId, suggestion: res.suggestion },
+      }));
+      setSuggestDraft(null);
+      setToolbarPos(null);
+    } finally {
+      setSuggestSubmitting(false);
+    }
+  }, [suggestEntryId, suggestDraft, suggestSubmitting]);
 
   // Submit the composer — create thread + first comment in one go, apply the
   // Tiptap mark to the active selection, dispatch open-sidebar event.
@@ -619,7 +680,7 @@ export default function NexusEditor({
           omitted here (still available via Cmd+J). When Comment is clicked,
           the bubble morphs into an inline composer so the user types the first
           comment immediately — no orphan threads. */}
-      {editor && toolbarPos && !composerOpen && (
+      {editor && toolbarPos && !composerOpen && !suggestOpen && (
         <div
           style={{ top: toolbarPos.top, left: toolbarPos.left }}
           className="absolute z-50 flex items-center gap-0.5 bg-background rounded-lg shadow-popover border border-border p-0.5 -translate-x-1/2 mt-2 animate-in fade-in zoom-in-95"
@@ -633,6 +694,16 @@ export default function NexusEditor({
             <MessageSquarePlus className="w-3.5 h-3.5" strokeWidth={2.2} />
             Comment
           </button>
+          {suggestEntryId && (
+            <button
+              onClick={openSuggest}
+              className="flex items-center gap-1.5 px-2.5 h-7 rounded text-foreground hover:bg-hover transition-colors text-[12px] font-semibold"
+              title="Suggest a change to this text"
+            >
+              <PenLine className="w-3.5 h-3.5" strokeWidth={2.2} />
+              Suggest
+            </button>
+          )}
           <div className="w-px h-4 bg-border mx-0.5" />
           <button
             onClick={() => editor.chain().focus().toggleBold().run()}
@@ -674,6 +745,66 @@ export default function NexusEditor({
           >
             <Code className="w-3.5 h-3.5" strokeWidth={2.5} />
           </button>
+        </div>
+      )}
+
+      {/* Inline suggest composer: the selected text, struck through, and a box
+          prefilled with it to edit. Enter submits, Escape cancels. */}
+      {editor && toolbarPos && suggestDraft && (
+        <div
+          style={{ top: toolbarPos.top, left: toolbarPos.left }}
+          className="absolute z-50 -translate-x-1/2 mt-2 w-[min(340px,calc(100vw-32px))] bg-background rounded-xl shadow-popover border border-border p-3 space-y-2 animate-in fade-in zoom-in-95"
+          role="dialog"
+          aria-label="Suggest an edit"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') { e.preventDefault(); cancelSuggest(); }
+            if (e.key === 'Enter' && !e.shiftKey && (e.target as HTMLElement).tagName === 'TEXTAREA') {
+              e.preventDefault();
+              void submitSuggest();
+            }
+          }}
+        >
+          <p className="text-[12px] leading-relaxed text-red-500/90 line-through decoration-red-500/50 line-clamp-3 break-words">
+            {suggestDraft.original}
+          </p>
+          <textarea
+            autoFocus
+            value={suggestDraft.proposed}
+            onChange={(e) => setSuggestDraft((d) => (d ? { ...d, proposed: e.target.value } : d))}
+            onFocus={(e) => e.currentTarget.select()}
+            rows={3}
+            aria-label="Change it to"
+            className="w-full resize-y bg-sidebar/50 border border-border rounded-lg px-2.5 py-1.5 text-[13px] text-foreground outline-none focus:border-cta/40 transition-colors"
+          />
+          <input
+            value={suggestDraft.note}
+            onChange={(e) => setSuggestDraft((d) => (d ? { ...d, note: e.target.value } : d))}
+            placeholder="Why (optional)"
+            aria-label="Why this change"
+            className="w-full bg-sidebar/50 border border-border rounded-lg px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-muted outline-none focus:border-cta/40 transition-colors"
+          />
+          {suggestError && <p className="text-[12px] text-red-500">{suggestError}</p>}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-muted/70 font-medium">Enter to suggest · Esc to cancel</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={cancelSuggest}
+                className="px-2.5 py-1 rounded-md text-[12px] text-muted hover:text-foreground hover:bg-hover transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitSuggest()}
+                disabled={suggestSubmitting || suggestDraft.proposed === suggestDraft.original}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium bg-cta text-cta-foreground transition-colors disabled:opacity-50 disabled:cursor-not-allowed hover:bg-cta/90 cursor-pointer"
+              >
+                {suggestSubmitting && <Loader2 className="w-3 h-3 animate-spin" />}
+                Suggest
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

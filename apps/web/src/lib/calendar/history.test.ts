@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPostHistory, formatHistoryTime, HISTORY_LIMIT, type HistoryInput } from './history';
+import { buildPostHistory, formatHistoryTime, HISTORY_LIMIT, quote, type HistoryInput } from './history';
 
 const names = new Map([
   ['u-aise', 'Aise'],
@@ -115,3 +115,45 @@ describe('formatHistoryTime', () => {
     expect(formatHistoryTime('nope')).toBe('');
   });
 });
+
+describe('suggestions in history', () => {
+  const base = {
+    author_id: 'u-tobi',
+    original_text: 'alpha',
+    proposed_text: 'ALPHA',
+    created_at: '2026-12-11T10:00:00Z',
+  };
+
+  it('shows who suggested what, and who accepted it', () => {
+    const events = buildPostHistory(input({
+      node: null,
+      suggestions: [{ ...base, id: 's1', status: 'accepted', resolved_by: 'u-aise', resolved_at: '2026-12-11T11:00:00Z' }],
+    }));
+    expect(events.map((e) => [e.actorName, e.text])).toEqual([
+      ['Aise', 'accepted the suggestion “alpha”'],
+      ['Tobi', 'suggested “alpha” → “ALPHA”'],
+    ]);
+  });
+
+  it('shows open, rejected, stale and removal suggestions', () => {
+    const events = buildPostHistory(input({
+      node: null,
+      suggestions: [
+        { ...base, id: 'open', status: 'open', resolved_by: null, resolved_at: null },
+        { ...base, id: 'rej', status: 'rejected', resolved_by: 'u-aise', resolved_at: '2026-12-12T09:00:00Z' },
+        { ...base, id: 'stale', status: 'stale', resolved_by: 'u-aise', resolved_at: '2026-12-13T09:00:00Z', proposed_text: '' },
+      ],
+    }));
+    const texts = events.map((e) => `${e.actorName ?? '-'}: ${e.text}`);
+    expect(texts).toContain('Aise: rejected the suggestion “alpha”');
+    expect(texts).toContain('-: Suggestion “alpha” went out of date (the text changed)');
+    expect(texts).toContain('Tobi: suggested remove “alpha”');
+    expect(texts.filter((t) => t.startsWith('Tobi: suggested')).length).toBe(3);
+  });
+
+  it('shortens long quotes', () => {
+    expect(quote('a'.repeat(60))).toBe(`“${'a'.repeat(39)}…”`);
+    expect(quote('  two\n  lines ')).toBe('“two lines”');
+  });
+});
+

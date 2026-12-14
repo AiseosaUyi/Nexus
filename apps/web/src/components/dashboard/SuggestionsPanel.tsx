@@ -28,6 +28,8 @@ interface SuggestionsPanelProps {
   selectedText?: string;
   /** Called with the number of open suggestions whenever it changes. */
   onOpenCountChange?: (count: number) => void;
+  /** Called with the open suggestions' ids and texts, for underlining in the editor. */
+  onOpenSuggestionsChange?: (list: { id: string; text: string }[]) => void;
 }
 
 const STATUS_LABEL: Record<Exclude<SuggestionSummary['status'], 'open'>, string> = {
@@ -60,7 +62,7 @@ function useEditorSelection(enabled: boolean): string {
   return text;
 }
 
-export default function SuggestionsPanel({ entryId, selectedText, onOpenCountChange }: SuggestionsPanelProps) {
+export default function SuggestionsPanel({ entryId, selectedText, onOpenCountChange, onOpenSuggestionsChange }: SuggestionsPanelProps) {
   const [suggestions, setSuggestions] = useState<SuggestionSummary[]>([]);
   const [canResolve, setCanResolve] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -115,6 +117,45 @@ export default function SuggestionsPanel({ entryId, selectedText, onOpenCountCha
     onOpenCountChange?.(openSuggestions.length);
   }, [openSuggestions.length, onOpenCountChange]);
 
+  const openKey = openSuggestions.map((s) => s.id).join(',');
+  useEffect(() => {
+    onOpenSuggestionsChange?.(openSuggestions.map((s) => ({ id: s.id, text: s.originalText })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openKey, onOpenSuggestionsChange]);
+
+  // Suggestions made from the editor's selection toolbar.
+  useEffect(() => {
+    const onCreated = (e: Event) => {
+      const d = (e as CustomEvent<{ entryId: string; suggestion: SuggestionSummary }>).detail;
+      if (d?.entryId !== entryId || !d.suggestion) return;
+      setSuggestions((prev) => [d.suggestion, ...prev.filter((s) => s.id !== d.suggestion.id)]);
+    };
+    window.addEventListener('nexus:suggestion-created', onCreated);
+    return () => window.removeEventListener('nexus:suggestion-created', onCreated);
+  }, [entryId]);
+
+  // Clicking an underlined suggestion in the editor: open this section and show it.
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      const id = (e as CustomEvent<{ id: string }>).detail?.id;
+      const root = listRef.current;
+      if (!id || !root) return;
+      const details = root.closest('details');
+      if (details && !details.open) details.open = true;
+      requestAnimationFrame(() => {
+        const item = root.querySelector<HTMLElement>(`[data-suggestion-id="${CSS.escape(id)}"]`);
+        if (!item) return;
+        item.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        item.classList.remove('nexus-comment-flash');
+        void item.offsetWidth; // restart the animation
+        item.classList.add('nexus-comment-flash');
+      });
+    };
+    window.addEventListener('nexus:focus-suggestion', onFocus);
+    return () => window.removeEventListener('nexus:focus-suggestion', onFocus);
+  }, []);
+
   function openForm() {
     setOriginal(selection);
     setProposed(selection);
@@ -161,7 +202,7 @@ export default function SuggestionsPanel({ entryId, selectedText, onOpenCountCha
   }
 
   return (
-    <div className="space-y-3">
+    <div ref={listRef} className="space-y-3">
       {error && <p className="text-[12px] text-red-500">{error}</p>}
       {notice && <p className="text-[12px] text-orange-500">{notice}</p>}
 
@@ -172,7 +213,7 @@ export default function SuggestionsPanel({ entryId, selectedText, onOpenCountCha
       {openSuggestions.length > 0 && (
         <ul className="space-y-2">
           {openSuggestions.map((s) => (
-            <li key={s.id} className="rounded-lg border border-border bg-foreground/[0.02] p-3">
+            <li key={s.id} data-suggestion-id={s.id} className="rounded-lg border border-border bg-foreground/[0.02] p-3">
               <div className="text-[13px] leading-relaxed whitespace-pre-wrap break-words">
                 <del className="rounded px-1 text-red-500 bg-red-500/10 decoration-red-500/60">{s.originalText}</del>{' '}
                 {s.proposedText ? (
@@ -290,6 +331,9 @@ export default function SuggestionsPanel({ entryId, selectedText, onOpenCountCha
         >
           {selection ? 'Suggest an edit to the selected text' : 'Suggest an edit'}
         </button>
+      )}
+      {!formOpen && openSuggestions.length === 0 && (
+        <p className="text-[11px] text-muted/80">Tip: select text in the post and choose Suggest.</p>
       )}
 
       {resolved.length > 0 && (

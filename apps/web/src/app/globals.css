@@ -242,3 +242,7 @@ input:focus,textarea:focus,select:focus{
 .nexus-comment-flash{animation:nexus-comment-flash 1.4s ease-out;border-radius:6px}
 @keyframes nexus-resolve-check{0%{transform:scale(.4) rotate(-180deg);opacity:0}60%{transform:scale(1.25) rotate(0);opacity:1}100%{transform:scale(1) rotate(0);opacity:1}}
 .nexus-resolve-check{animation:nexus-resolve-check 380ms cubic-bezier(0.34,1.56,0.64,1)}
+
+/* suggested edits: dashed underline (comments use a filled highlight) */
+.ProseMirror .nexus-suggestion{text-decoration:underline dashed color-mix(in oklab,var(--accent) 80%,transparent);text-decoration-thickness:1.5px;text-underline-offset:3px;background-color:color-mix(in oklab,var(--accent) 7%,transparent);border-radius:3px;cursor:pointer}
+.ProseMirror .nexus-suggestion:hover{background-color:color-mix(in oklab,var(--accent) 16%,transparent)}

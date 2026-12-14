@@ -32,7 +32,7 @@ export async function getPostHistory(entryId: string): Promise<{ events: History
   const businessId = entry.business_id as string;
   const nodeId = entry.node_id as string;
 
-  const [{ data: member }, movesRes, notesRes, threadsRes] = await Promise.all([
+  const [{ data: member }, movesRes, notesRes, threadsRes, suggestionsRes] = await Promise.all([
     supabase.from('business_members').select('user_id').eq('business_id', businessId).eq('user_id', user.id).maybeSingle(),
     supabase
       .from('calendar_schedule_changes')
@@ -53,12 +53,18 @@ export async function getPostHistory(entryId: string): Promise<{ events: History
       .eq('node_id', nodeId)
       .order('created_at', { ascending: false })
       .limit(50),
+    supabase
+      .from('calendar_suggestions')
+      .select('id, author_id, status, original_text, proposed_text, created_at, resolved_by, resolved_at')
+      .eq('entry_id', entryId)
+      .order('created_at', { ascending: false })
+      .limit(50),
   ]);
   if (!member) return { events: [], error: 'Not a member of this workspace' };
 
   // Each source is optional: a missing table or a failed read drops that
   // source rather than the whole history.
-  for (const [label, res] of [['moves', movesRes], ['notifications', notesRes], ['comments', threadsRes]] as const) {
+  for (const [label, res] of [['moves', movesRes], ['notifications', notesRes], ['comments', threadsRes], ['suggestions', suggestionsRes]] as const) {
     if (res.error) console.error(`[History] Error reading ${label}:`, res.error);
   }
 
@@ -72,7 +78,13 @@ export async function getPostHistory(entryId: string): Promise<{ events: History
     return { id: t.id as string, created_at: (comments[0]?.created_at ?? t.created_at) as string, user_id: comments[0]?.user_id ?? null };
   });
 
+  const suggestions = (suggestionsRes.data ?? []) as NonNullable<Parameters<typeof buildPostHistory>[0]['suggestions']>;
+
   const userIds = new Set<string>();
+  for (const s of suggestions) {
+    if (s.author_id) userIds.add(s.author_id);
+    if (s.resolved_by) userIds.add(s.resolved_by);
+  }
   if (node?.created_by) userIds.add(node.created_by);
   if (entry.approved_by) userIds.add(entry.approved_by as string);
   for (const m of moves) userIds.add(m.moved_by);
@@ -94,6 +106,7 @@ export async function getPostHistory(entryId: string): Promise<{ events: History
       moves,
       notifications,
       threads,
+      suggestions,
       names,
     }),
   };
