@@ -20,6 +20,7 @@ import {
 } from '@/app/(dashboard)/w/[workspace_slug]/actions';
 import { createClient } from '@/lib/supabase/client';
 import CommentBody from './CommentBody';
+import { COMMENTS_CHANGED_EVENT, type CommentsChangedDetail } from './CommentCountsLoader';
 import CommentComposer, { type CommentComposerHandle } from '../editor/CommentComposer';
 
 interface CommentSidebarProps {
@@ -171,38 +172,28 @@ export default function CommentSidebar({
     if (isOpen && membersReady) fetchComments();
   }, [isOpen, membersReady, fetchComments]);
 
-  // Realtime: subscribe to thread + comment changes for this node. Coalesce
-  // bursts (e.g. INSERT thread + INSERT comment in same tick) into one refetch
-  // 150ms later instead of double-fetching.
+  // Realtime: thread + comment changes come from the workspace's single
+  // subscription in CommentCountsLoader (re-emitted as a window event), not a
+  // channel of our own. Coalesce bursts (e.g. INSERT thread + INSERT comment
+  // in same tick) into one refetch 150ms later instead of double-fetching.
   useEffect(() => {
     if (!isOpen) return;
 
-    const scheduleRefetch = () => {
+    const onChange = (e: Event) => {
+      const { table, nodeId: changedNodeId } = (e as CustomEvent<CommentsChangedDetail>).detail;
+      // Thread events name their node; skip other pages'. Comment rows carry
+      // no node_id, so those always refetch (RLS scopes them to the workspace).
+      if (table === 'comment_threads' && changedNodeId && changedNodeId !== nodeId) return;
       if (refetchTimer.current) clearTimeout(refetchTimer.current);
       refetchTimer.current = setTimeout(fetchComments, 150);
     };
 
-    const channel = supabase
-      .channel(`comments:${nodeId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'comment_threads', filter: `node_id=eq.${nodeId}` },
-        scheduleRefetch
-      )
-      .on(
-        'postgres_changes',
-        // Comments don't have node_id directly; filter client-side after refetch.
-        // RLS already prevents leaking comments from other workspaces.
-        { event: '*', schema: 'public', table: 'comments' },
-        scheduleRefetch
-      )
-      .subscribe();
-
+    window.addEventListener(COMMENTS_CHANGED_EVENT, onChange);
     return () => {
       if (refetchTimer.current) clearTimeout(refetchTimer.current);
-      supabase.removeChannel(channel);
+      window.removeEventListener(COMMENTS_CHANGED_EVENT, onChange);
     };
-  }, [isOpen, nodeId, supabase, fetchComments]);
+  }, [isOpen, nodeId, fetchComments]);
 
   // Listen for the editor's broadcast of which threadIds currently exist as
   // marks in the document. Threads NOT in this set are orphans (their text

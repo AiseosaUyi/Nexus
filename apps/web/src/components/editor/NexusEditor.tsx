@@ -7,6 +7,7 @@ import Link from '@tiptap/extension-link';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import Collaboration from '@tiptap/extension-collaboration';
+import { ySyncPluginKey } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 import { SlashCommand, suggestion } from './extensions/SlashCommand';
 import { Table as TiptapTable } from '@tiptap/extension-table';
@@ -184,7 +185,10 @@ export default function NexusEditor({
   const debouncedSnapshotSave = useDebouncedCallback(() => saveSnapshot(), 2000, { maxWait: 10000 });
 
   // 3. Debounced Block Sync (every 30s for search indexing). getJSON() runs
-  // here, once per sync — not on every keystroke.
+  // here, once per sync — not on every keystroke. Only local edits schedule
+  // it (see onUpdate), and an unchanged payload is never re-sent: the RPC
+  // deletes and re-inserts every block row, which is costly disk IO.
+  const lastSyncedBlocksRef = useRef<string | null>(null);
   const debouncedBlockSync = useDebouncedCallback(async () => {
     const ed = latestEditorRef.current;
     if (!ed || ed.isDestroyed) return;
@@ -202,8 +206,11 @@ export default function NexusEditor({
         content: { tiptapType: node.type, attrs: node.attrs || {}, content: node.content || [] },
         position: index,
       }));
+    const serialized = JSON.stringify(blockPayloads);
+    if (serialized === lastSyncedBlocksRef.current) return;
     try {
-      await syncBlocks(nodeId, blockPayloads);
+      const result = await syncBlocks(nodeId, blockPayloads);
+      if (!(result && 'error' in result && result.error)) lastSyncedBlocksRef.current = serialized;
     } catch {
       // Search copy only — the snapshot save above is what protects content.
     }
@@ -308,11 +315,14 @@ export default function NexusEditor({
     onCreate: ({ editor }) => {
       latestEditorRef.current = editor;
     },
-    onUpdate: ({ editor }) => {
+    onUpdate: ({ editor, transaction }) => {
       latestEditorRef.current = editor;
       if (onChange) onChange(editor.getJSON());
       debouncedSnapshotSave();
-      debouncedBlockSync();
+      // Initial render and collaborators' edits arrive through the Yjs sync
+      // plugin; the tab that made the edit refreshes the search copy.
+      const isRemote = transaction.getMeta(ySyncPluginKey)?.isChangeOrigin === true;
+      if (!isRemote) debouncedBlockSync();
       debouncedBroadcastThreadIds(editor);
     },
   }, [ydoc]);
