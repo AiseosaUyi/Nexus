@@ -103,11 +103,14 @@ export default function SidebarTeamspace({
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5 opacity-0 group-hover/header:opacity-100 transition-opacity">
+        <div className="flex items-center gap-0.5 opacity-0 group-hover/header:opacity-100 focus-within:opacity-100 transition-opacity">
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
-              <button className="w-5 h-5 flex items-center justify-center hover:bg-foreground/10 rounded-sm text-muted hover:text-foreground transition-colors">
-                <MoreHorizontal className="w-3.5 h-3.5" />
+              <button
+                aria-label={`More options for teamspace ${teamspace.name}`}
+                className="w-5 h-5 flex items-center justify-center hover:bg-foreground/10 rounded-sm text-muted hover:text-foreground transition-colors"
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" aria-hidden />
               </button>
             </DropdownMenu.Trigger>
 

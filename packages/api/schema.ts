@@ -130,6 +130,43 @@ export interface CalendarEntry {
   updated_at: string;
 }
 
+/** A client review link for one calendar entry (migration 37). Only the hash
+ * of the token is stored; the token itself is shown once, at creation. */
+export interface CalendarReviewLink {
+  id: string;
+  business_id: string;
+  entry_id: string;
+  token_hash: string;
+  created_by: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export type CalendarReviewDecision = 'approved' | 'changes_requested';
+
+/** A comment (optionally with a decision) left by an outside reviewer. */
+export interface CalendarReviewComment {
+  id: string;
+  business_id: string;
+  entry_id: string;
+  link_id: string;
+  reviewer_name: string;
+  body: string;
+  decision: CalendarReviewDecision | null;
+  created_at: string;
+}
+
+export type CalendarNotificationKind =
+  | 'assigned'
+  | 'review_requested'
+  | 'approved'
+  | 'changes_requested'
+  | 'comment'
+  | 'due_tomorrow'
+  | 'overdue'
+  | 'client_review';
+
 export interface CommentThread {
   id: string;
   node_id: string;

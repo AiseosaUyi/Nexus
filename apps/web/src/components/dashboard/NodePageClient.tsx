@@ -29,6 +29,12 @@ export default function NodePageClient({ node, initialContent, nodeId, userName,
       setIsCommentSidebarOpen(true);
     };
     window.addEventListener('nexus:open-comment', handleOpen as EventListener);
+    // Deep link from Updates / notifications: ?thread=<id> opens that comment thread.
+    const linked = new URLSearchParams(window.location.search).get('thread');
+    if (linked && /^[0-9a-f-]{36}$/i.test(linked)) {
+      setActiveThreadId(linked);
+      setIsCommentSidebarOpen(true);
+    }
     return () => window.removeEventListener('nexus:open-comment', handleOpen as EventListener);
   }, []);
 

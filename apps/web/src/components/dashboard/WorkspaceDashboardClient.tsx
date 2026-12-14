@@ -12,6 +12,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Node, Teamspace } from '@nexus/api/schema';
 import NewPageModal from './NewPageModal';
+import CalendarInbox from './CalendarInbox';
+import type { CalendarInbox as CalendarInboxData } from '@/lib/calendar/inbox';
 import dynamic from 'next/dynamic';
 
 // Code-split: only downloaded when opened (pulls in Tiptap + Yjs).
@@ -22,6 +24,7 @@ interface Props {
   workspaceSlug: string;
   teamspaces: Teamspace[];
   recentNodes: Node[];
+  calendarInbox: CalendarInboxData;
 }
 
 function getGreeting() {
@@ -49,6 +52,7 @@ export default function WorkspaceDashboardClient({
   workspaceSlug,
   teamspaces,
   recentNodes,
+  calendarInbox,
 }: Props) {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
@@ -143,6 +147,21 @@ export default function WorkspaceDashboardClient({
             <p className="text-foreground/50 text-base leading-relaxed mt-2 max-w-lg">
               Your workspace is ready. Pick up where you left off or start something new.
             </p>
+          </div>
+
+          {/* Waiting on you (content calendar) */}
+          <div
+            style={{
+              opacity: mounted ? 1 : 0,
+              transform: mounted ? 'translateY(0)' : 'translateY(12px)',
+              transition: 'opacity 0.45s ease 0.04s, transform 0.45s ease 0.04s',
+            }}
+          >
+            <CalendarInbox
+              businessId={businessId}
+              workspaceSlug={workspaceSlug}
+              inbox={calendarInbox}
+            />
           </div>
 
           {/* Quick Actions */}

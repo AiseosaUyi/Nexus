@@ -50,6 +50,16 @@ export function checkConfirmationEmailRateLimit(email: string): RateLimitResult 
   return check('confirm-email', email.toLowerCase(), 15 * 60_000, 3);
 }
 
+/** Client review submissions per link: 10 per 10 minutes (anonymous write + email cost guard). */
+export function checkReviewLinkRateLimit(linkKey: string): RateLimitResult {
+  return check('review-link', linkKey, 10 * 60_000, 10);
+}
+
+/** Client review submissions per IP, across all links: 30 per 10 minutes. */
+export function checkReviewIpRateLimit(ip: string): RateLimitResult {
+  return check('review-ip', ip, 10 * 60_000, 30);
+}
+
 export function checkPreAuthRateLimit(ip: string): RateLimitResult {
   return check('preauth-ip', ip, 60_000, 300);
 }

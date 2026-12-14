@@ -6,7 +6,10 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServiceClient } from '@/lib/supabase/service';
 import { sendCalendarNotification } from '@/lib/calendar/notify';
+import { flushStaleScheduleChanges } from '@/lib/calendar/schedule-changes';
+import { extendSeries } from '@/lib/calendar/series';
 import { reminderFor, type CalendarStatus } from '@/lib/calendar/approval';
+import { lagosDate } from '@/lib/calendar/dates';
 
 export const maxDuration = 120;
 
@@ -16,12 +19,6 @@ function authorized(request: Request): boolean {
   const got = Buffer.from(request.headers.get('authorization') ?? '');
   const want = Buffer.from(`Bearer ${secret}`);
   return got.length === want.length && timingSafeEqual(got, want);
-}
-
-/** YYYY-MM-DD in Lagos time (the teams using this are on WAT). */
-function lagosDate(offsetDays = 0): string {
-  const d = new Date(Date.now() + offsetDays * 86_400_000);
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(d);
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -68,5 +65,9 @@ export async function GET(request: Request): Promise<Response> {
     if (kind === 'due_tomorrow') dueTomorrow += sent;
     else overdue += sent;
   }
-  return Response.json({ ok: true, dueTomorrow, overdue });
+  // Reschedules nobody announced (no button press, no page-leave beacon).
+  const rescheduled = await flushStaleScheduleChanges(svc);
+  // Repeating posts: keep each running series generated 8 weeks ahead.
+  const series = await extendSeries(svc);
+  return Response.json({ ok: true, dueTomorrow, overdue, rescheduled, series });
 }

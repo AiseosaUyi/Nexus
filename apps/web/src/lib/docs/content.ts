@@ -6,6 +6,7 @@
 // file's DB-touching functions were built on top of it, per the eng
 // review's "restructure into a spike-then-build checkpoint" fix.
 
+import { CalendarEmbedNode } from '@/components/editor/extensions/CalendarEmbedNode';
 import * as Y from 'yjs';
 import { getSchema } from '@tiptap/core';
 import { Node as PMNode } from '@tiptap/pm/model';
@@ -53,6 +54,7 @@ const SNAPSHOT_EXTENSIONS = [
   FileExtension,
   PageLink,
   Comment,
+  CalendarEmbedNode,
 ];
 
 const schema = getSchema(SNAPSHOT_EXTENSIONS);

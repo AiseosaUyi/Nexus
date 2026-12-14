@@ -1,6 +1,6 @@
 // Content-calendar statuses and the approval rules. Pure (no I/O) so the rules
 // are unit-tested on their own (approval.test.ts). Shared by the calendar grid,
-// the entry modal, the side panel and the server action.
+// the entry panel and the server action.
 
 export type CalendarStatus =
   | 'draft'

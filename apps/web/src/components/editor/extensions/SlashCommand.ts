@@ -280,6 +280,17 @@ export const suggestion = {
         },
       },
 
+      {
+        title: 'Content calendar',
+        description: 'Show posts from the calendar.',
+        searchTerms: ['calendar', 'posts', 'schedule', 'content', 'embed'],
+        group: 'Media',
+        shortcut: '',
+        command: ({ editor, range }: any) => {
+          editor.chain().focus().deleteRange(range).insertCalendarEmbed().run();
+        },
+      },
+
       // ── Inline ───────────────────────────────────────────────────
       {
         title: 'Mention a person',

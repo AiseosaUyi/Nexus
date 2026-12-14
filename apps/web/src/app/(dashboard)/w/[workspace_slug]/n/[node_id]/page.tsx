@@ -4,35 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getBlocks, getCalendarEntryByNodeId } from '../../actions';
 import { getCurrentUser } from '@/lib/data/queries';
 import NodePageClient from '@/components/dashboard/NodePageClient';
-
-/**
- * Reverse-maps normalized DB block types back to valid Tiptap node types.
- * The DB uses a simplified enum (list, quote, code, divider) while Tiptap
- * needs specific types (bulletList, orderedList, blockquote, codeBlock, etc.).
- */
-function dbTypeToTiptapType(dbType: string, content: any): string {
-  // If the block content stores the original Tiptap type, use it directly
-  if (content?.tiptapType) return content.tiptapType;
-
-  switch (dbType) {
-    case 'list': {
-      // Ordered lists have a start attribute
-      if (content?.attrs?.start !== undefined) return 'orderedList';
-      // Task lists have taskItem children
-      if (content?.content?.[0]?.type === 'taskItem') return 'taskList';
-      // Default to bullet list
-      return 'bulletList';
-    }
-    case 'quote':
-      return 'blockquote';
-    case 'code':
-      return 'codeBlock';
-    case 'divider':
-      return 'horizontalRule';
-    default:
-      return dbType;
-  }
-}
+import { editorIdentity, hasYjsSnapshot, initialContentFromBlocks } from '@/lib/data/node-editor';
 
 interface NodePageProps {
   params: Promise<{
@@ -61,21 +33,12 @@ export default async function NodePage({ params }: NodePageProps) {
   // We hard-redirect unauthenticated users earlier in this file, so `user` is
   // guaranteed defined here. Falling back to email-username over an explicit
   // 'Anonymous' string — comments must always carry a real identity.
-  const userName =
-    user?.user_metadata?.full_name ||
-    user?.email?.split('@')[0] ||
-    user?.email ||
-    'Workspace member';
-  // Simple deterministic color based on user ID
-  const userColor = `hsl(${parseInt((user?.id || '0').substring(0, 8), 16) % 360}, 70%, 50%)`;
+  const { userName, userColor } = editorIdentity(user ?? null);
 
   // 3. Teamspace (breadcrumb) and — only when there is no Yjs snapshot — the
   // blocks fallback. The editor ignores blocks when a snapshot exists, so
   // skip that query entirely in the common case.
-  const snapshot = node.yjs_snapshot as unknown;
-  const hasSnapshot =
-    snapshot != null &&
-    !(typeof snapshot === 'string' && (snapshot === '' || snapshot === '\\x'));
+  const hasSnapshot = hasYjsSnapshot(node.yjs_snapshot);
 
   let teamspace: { id: string; name: string } | null = null;
   const [teamspaceResult, blocks] = await Promise.all([
@@ -88,16 +51,7 @@ export default async function NodePage({ params }: NodePageProps) {
   if (teamspaceResult.data) teamspace = teamspaceResult.data;
 
   // 4. Prepare initial content (Snapshots take precedence over blocks in collaboration)
-  const initialContent = {
-    type: 'doc',
-    content: blocks.length > 0
-      ? blocks.map(b => ({
-          type: dbTypeToTiptapType(b.type, b.content),
-          attrs: b.content.attrs || {},
-          content: b.content.content || []
-        }))
-      : [{ type: 'paragraph' }]
-  };
+  const initialContent = initialContentFromBlocks(blocks);
 
   return <NodePageClient
     node={node}
