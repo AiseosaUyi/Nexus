@@ -27,6 +27,8 @@ interface TemplatePickerProps {
   /** Called after a template is saved from this post. */
   onSaved?: (template: CalendarTemplate) => void;
   align?: 'left' | 'right';
+  /** Icon-only trigger, for a toolbar. */
+  compact?: boolean;
   className?: string;
 }
 
@@ -37,6 +39,7 @@ export default function TemplatePicker({
   onCreated,
   onSaved,
   align = 'right',
+  compact = false,
   className,
 }: TemplatePickerProps) {
   const [open, setOpen] = useState(false);
@@ -142,11 +145,21 @@ export default function TemplatePicker({
         onClick={() => (open ? close() : setOpen(true))}
         aria-expanded={open}
         aria-haspopup="menu"
-        className="flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium border border-border rounded-lg text-foreground/60 hover:text-foreground hover:bg-hover transition-colors cursor-pointer"
+        aria-label={compact ? 'Templates' : undefined}
+        title={compact ? 'Templates' : undefined}
+        className={
+          compact
+            ? cn('w-7 h-7 flex items-center justify-center rounded text-muted hover:text-foreground hover:bg-hover transition-colors cursor-pointer', open && 'bg-hover text-foreground')
+            : 'flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium border border-border rounded-lg text-foreground/60 hover:text-foreground hover:bg-hover transition-colors cursor-pointer'
+        }
       >
-        <LayoutTemplate className="w-3.5 h-3.5" />
-        Templates
-        <ChevronDown className="w-3 h-3 opacity-60" />
+        <LayoutTemplate className={compact ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
+        {!compact && (
+          <>
+            Templates
+            <ChevronDown className="w-3 h-3 opacity-60" />
+          </>
+        )}
       </button>
 
       {open && (

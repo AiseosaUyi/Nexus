@@ -25,6 +25,7 @@ import {
   User,
   Expand,
   Trash2,
+  Megaphone,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import Link from 'next/link';
@@ -124,6 +125,8 @@ const SUGGESTED_PROPS = [
   { key: 'phone',          type: 'phone',    label: 'Phone number',   defaultValue: '' },
 ];
 
+type ExtraTab = 'results' | 'review' | 'suggestions' | 'history';
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function CalendarEntryModal({
@@ -146,6 +149,8 @@ export default function CalendarEntryModal({
   const [platform, setPlatform]     = useState(entry?.platform ?? '');
   const [assignedTo, setAssignedTo] = useState<string>(entry?.assigned_to ?? '');
   const [openSuggestionCount, setOpenSuggestionCount] = useState(0);
+  const [showChannels, setShowChannels] = useState(false);
+  const [extraTab, setExtraTab] = useState<ExtraTab | null>(null);
   const [suggestionHighlights, setSuggestionHighlights] = useState<{ id: string; text: string }[]>([]);
   const [team, setTeam] = useState<{ members: { id: string; name: string }[]; canApprove: boolean }>({ members: [], canApprove: false });
   const [notes, setNotes]           = useState(entry?.notes ?? '');
@@ -180,12 +185,22 @@ export default function CalendarEntryModal({
     setProperties(entry?.properties ?? {});
     setError(null);
     setConfirmDelete(false);
+    setShowChannels(false);
+    setExtraTab(null);
   }, [entry, date]);
 
-  // Focus title on open
+  // Focus the title only for a new post. On an existing post a focused title
+  // reads as "you are editing the name"; the reader wants the post first.
   useEffect(() => {
-    if (isOpen) setTimeout(() => titleRef.current?.focus(), 60);
-  }, [isOpen]);
+    if (isOpen && !isEditMode) setTimeout(() => titleRef.current?.focus(), 60);
+  }, [isOpen, isEditMode]);
+
+  // Clicking an underlined suggestion in the editor opens the Suggestions tab.
+  useEffect(() => {
+    const onFocus = () => setExtraTab('suggestions');
+    window.addEventListener('nexus:focus-suggestion', onFocus);
+    return () => window.removeEventListener('nexus:focus-suggestion', onFocus);
+  }, []);
 
   // Close on Escape
   useEffect(() => {
@@ -436,6 +451,9 @@ export default function CalendarEntryModal({
               </span>
             )}
             {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />}
+            {isEditMode && entry && !confirmDelete && (
+              <TemplatePicker businessId={businessId} entryId={entry.id} defaultDate={entry.publish_date} onCreated={onCreated} compact />
+            )}
             {isEditMode && onDelete && (
               confirmDelete ? (
                 <div className="flex items-center gap-1 animate-in fade-in duration-150">
@@ -621,6 +639,31 @@ export default function CalendarEntryModal({
                 />
               </div>
 
+              {/* Channels: per-channel caption versions */}
+              {isEditMode && entry && (
+                <>
+                  <div className="flex items-center gap-3 px-2 py-2 rounded-lg hover:bg-hover transition-colors">
+                    <div className="flex items-center gap-2 w-36 shrink-0">
+                      <Megaphone className="w-4 h-4 text-muted" />
+                      <span className="text-[13px] text-muted">Channels</span>
+                    </div>
+                    <button
+                      onClick={() => setShowChannels((v) => !v)}
+                      aria-expanded={showChannels}
+                      className="flex items-center gap-1 text-[13px] text-muted/70 hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      {showChannels ? 'Hide captions' : 'Captions per channel'}
+                      <ChevronDown className={cn('w-3 h-3 transition-transform', showChannels && 'rotate-180')} />
+                    </button>
+                  </div>
+                  {showChannels && (
+                    <div className="ml-2 mr-2 mb-2 mt-1 pl-3 border-l border-border animate-in fade-in duration-150">
+                      <ChannelVariants key={entry.id} entryId={entry.id} />
+                    </div>
+                  )}
+                </>
+              )}
+
               {/* Custom properties */}
               {Object.entries(properties).map(([key, prop]: [string, any]) => {
                 const typeConfig = PROPERTY_TYPES.find((t) => t.type === prop.type);
@@ -731,69 +774,52 @@ export default function CalendarEntryModal({
             </div>
           </div>
 
-          {/* Divider */}
-          <div className="h-px bg-border/50 mx-6 my-2" />
-
-          {/* Per-channel versions (edit mode) */}
+          {/* Secondary tools: one compact tab row; one panel open at a time */}
           {isEditMode && entry && (
-            <details className="mx-8 mb-2 group/channels">
-              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
-                Channels
-              </summary>
-              <div className="pt-2">
-                <ChannelVariants key={entry.id} entryId={entry.id} />
+            <div className="mx-8 mt-1 border-t border-border/50 pt-2">
+              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Post tools">
+                {([
+                  shouldShowResults(status, selectedDate) && { id: 'results', label: 'Results' },
+                  { id: 'review', label: 'Client review' },
+                  (openSuggestionCount > 0 || extraTab === 'suggestions') && { id: 'suggestions', label: 'Suggestions' },
+                  { id: 'history', label: 'History' },
+                ].filter(Boolean) as { id: ExtraTab; label: string }[]).map((t) => (
+                  <button
+                    key={t.id}
+                    role="tab"
+                    aria-selected={extraTab === t.id}
+                    onClick={() => setExtraTab((cur) => (cur === t.id ? null : t.id))}
+                    className={cn(
+                      'flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] transition-colors cursor-pointer',
+                      extraTab === t.id ? 'bg-foreground/10 text-foreground' : 'text-muted hover:text-foreground hover:bg-hover'
+                    )}
+                  >
+                    {t.label}
+                    {t.id === 'suggestions' && openSuggestionCount > 0 && (
+                      <span className="rounded-full bg-cta text-cta-foreground px-1.5 text-[10px] font-semibold leading-4">
+                        {openSuggestionCount}
+                      </span>
+                    )}
+                  </button>
+                ))}
               </div>
-            </details>
-          )}
-          {isEditMode && entry && (
-            <div className="mx-8 mb-2">
-              <TemplatePicker businessId={businessId} entryId={entry.id} defaultDate={entry.publish_date} onCreated={onCreated} align="left" />
-            </div>
-          )}
-
-          {/* Results (edit mode, published or past posts) */}
-          {isEditMode && entry && shouldShowResults(status, selectedDate) && (
-            <details className="mx-8 mb-2 group/results" open={status === 'published'}>
-              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
-                Results
-              </summary>
-              <div className="pt-2">
-                <PostResults entryId={entry.id} platform={platform || null} status={status} publishDate={selectedDate} />
-              </div>
-            </details>
-          )}
-
-          {/* Client review links (edit mode) */}
-          {isEditMode && entry && (
-            <details className="mx-8 mb-2 group/review">
-              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
-                Client review
-              </summary>
-              <div className="pt-2">
-                <ReviewLinkPanel entryId={entry.id} />
-              </div>
-            </details>
-          )}
-
-          {/* Suggested edits (edit mode) */}
-          {isEditMode && entry && (
-            <details className="mx-8 mb-2 group/suggestions">
-              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
-                Suggestions
-                {openSuggestionCount > 0 && (
-                  <span className="ml-1.5 inline-block align-middle rounded-full bg-cta text-cta-foreground px-1.5 text-[10px] font-semibold leading-4">
-                    {openSuggestionCount}
-                  </span>
-                )}
-              </summary>
-              <div className="pt-2">
+              {extraTab === 'results' && (
+                <div className="pt-3 pb-2">
+                  <PostResults entryId={entry.id} platform={platform || null} status={status} publishDate={selectedDate} />
+                </div>
+              )}
+              {extraTab === 'review' && (
+                <div className="pt-3 pb-2"><ReviewLinkPanel entryId={entry.id} /></div>
+              )}
+              {/* Always mounted: it feeds the editor's suggestion underlines and the count. */}
+              <div className={cn('pt-3 pb-2', extraTab !== 'suggestions' && 'hidden')}>
                 <SuggestionsPanel entryId={entry.id} onOpenCountChange={setOpenSuggestionCount} onOpenSuggestionsChange={setSuggestionHighlights} />
               </div>
-            </details>
+              {extraTab === 'history' && (
+                <div className="pt-3 pb-2"><PostHistory entryId={entry.id} /></div>
+              )}
+            </div>
           )}
-
-          {/* Post history (edit mode) */}
-          {isEditMode && entry && <HistoryDetails entryId={entry.id} />}
 
           {/* Body: the post's page (edit) or a draft that becomes the page (create) */}
           <div className="px-8 py-4 flex-1 min-h-[45vh] [&_.ProseMirror]:min-h-[40vh] [&_.ProseMirror]:outline-none">
@@ -873,16 +899,5 @@ export default function CalendarEntryModal({
         )}
       </div>
     </div>
-  );
-}
-
-/** Loads a post's history only when the section is opened. */
-function HistoryDetails({ entryId }: { entryId: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details className="mx-8 mb-2" onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">History</summary>
-      <div className="pt-2">{open && <PostHistory entryId={entryId} />}</div>
-    </details>
   );
 }
