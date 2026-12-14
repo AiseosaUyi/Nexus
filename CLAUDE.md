@@ -64,7 +64,7 @@ database/migrations/    Ordered SQL files applied to Supabase
 supabase/               Supabase local config
 ```
 
-**Package manager**: pnpm 10 with workspaces (`apps/*`, `packages/*`, `services/*`). **Build orchestration**: Turborepo. **Node**: 20.x (see root `package.json` `engines`).
+**Package manager**: pnpm 10 with workspaces (`apps/*`, `packages/*`, `services/*`). **Build orchestration**: Turborepo. **Node**: 24.x (see root `package.json` `engines`).
 
 ---
 
