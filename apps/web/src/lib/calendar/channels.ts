@@ -38,9 +38,20 @@ export const X_LINK_LENGTH = 23;
 
 /** Characters as people count them (emoji and accents as one, not UTF-16 units). */
 function graphemeLength(text: string): number {
+  // Plain ASCII: one character each, except CRLF, which is one grapheme.
+  if (/^[\x00-\x7F]*$/.test(text)) return text.length - (text.match(/\r\n/g)?.length ?? 0);
   const Seg = (Intl as unknown as { Segmenter?: new (l?: string, o?: { granularity: string }) => { segment(s: string): Iterable<unknown> } }).Segmenter;
-  if (Seg) return Array.from(new Seg(undefined, { granularity: 'grapheme' }).segment(text)).length;
-  return [...text].length;
+  if (!Seg) return [...text].length;
+  // Count while iterating; don't keep the segment objects. On older V8 (Node
+  // 20) each one holds its own copy of the input, so collecting them all with
+  // Array.from is quadratic in memory: a 100k-char caption needed >10 GB.
+  // Lines are segmented one at a time to keep that copy small.
+  const seg = new Seg(undefined, { granularity: 'grapheme' });
+  let n = 0;
+  for (const line of text.split(/(?<=\n)/)) {
+    for (const _ of seg.segment(line)) n++; // eslint-disable-line @typescript-eslint/no-unused-vars
+  }
+  return n;
 }
 
 /** Length the network will count. X counts links as 23 characters each. */
