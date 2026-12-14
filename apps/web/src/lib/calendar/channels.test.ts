@@ -24,6 +24,15 @@ describe('channelLength', () => {
   it('counts emoji as one character', () => {
     expect(channelLength('instagram', 'hi 👋🏽')).toBe(4);
   });
+  it('counts CRLF as one character', () => {
+    expect(channelLength('linkedin', 'a\r\nb')).toBe(3);
+    expect(channelLength('linkedin', 'é\r\nb')).toBe(3);
+  });
+  it('counts long non-ASCII captions without blowing up memory', () => {
+    // Regression: Array.from over Intl.Segmenter was quadratic in memory on Node 20.
+    const line = 'Café 👋🏽 déjà vu\n';
+    expect(channelLength('facebook', line.repeat(4000))).toBe(15 * 4000);
+  });
   it('counts each link as 23 on X only', () => {
     const text = 'Read this https://example.com/a/very/long/path/that/goes/on/and/on';
     expect(channelLength('x', text)).toBe('Read this '.length + X_LINK_LENGTH);
