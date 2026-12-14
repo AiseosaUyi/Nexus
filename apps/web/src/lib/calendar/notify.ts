@@ -14,7 +14,9 @@ export type CalendarEmailKind =
   | 'changes_requested'
   | 'comment'
   | 'due_tomorrow'
-  | 'overdue';
+  | 'overdue'
+  | 'client_review'
+  | 'schedule_changed';
 
 const LABEL: Record<CalendarEmailKind, string> = {
   assigned: 'Assigned to you',
@@ -24,6 +26,8 @@ const LABEL: Record<CalendarEmailKind, string> = {
   comment: 'New comment',
   due_tomorrow: 'Due tomorrow',
   overdue: 'Overdue',
+  client_review: 'Client feedback',
+  schedule_changed: 'Posts rescheduled',
 };
 
 const CTA: Record<CalendarEmailKind, string> = {
@@ -34,13 +38,18 @@ const CTA: Record<CalendarEmailKind, string> = {
   comment: 'Read the comment',
   due_tomorrow: 'Open the post',
   overdue: 'Open the post',
+  client_review: 'Read the feedback',
+  schedule_changed: 'Open the calendar',
 };
 
 export interface CalendarEmail {
   kind: CalendarEmailKind;
   businessId: string;
-  entryId: string;
+  /** The post this is about; null for a digest about several posts. */
+  entryId: string | null;
   nodeId: string;
+  /** Link to this workspace path (e.g. '/calendar?date=…') instead of the post's page. */
+  ctaPath?: string;
   postTitle: string;
   recipientUserIds: string[];
   excludeUserIds?: string[];
@@ -84,13 +93,15 @@ export async function sendCalendarNotification(email: CalendarEmail): Promise<nu
       svc.from('businesses').select('name, slug').eq('id', email.businessId).single(),
     ]);
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') || '';
-    const url = `${baseUrl}/w/${biz?.slug ?? ''}/n/${email.nodeId}`;
+    const url = email.ctaPath
+      ? `${baseUrl}/w/${biz?.slug ?? ''}${email.ctaPath}`
+      : `${baseUrl}/w/${biz?.slug ?? ''}/n/${email.nodeId}`;
     const workspaceName = (biz?.name as string) || 'Nexus';
 
-    let sent = 0;
-    for (const u of users ?? []) {
+    // Recipients are independent: claim and send for each at the same time.
+    const results = await Promise.all((users ?? []).map(async (u) => {
       const to = (u.email as string | null)?.trim().toLowerCase();
-      if (!to) continue;
+      if (!to) return 0;
       const { data: claimed, error: claimErr } = await svc
         .from('calendar_notifications')
         .upsert(
@@ -104,7 +115,7 @@ export async function sendCalendarNotification(email: CalendarEmail): Promise<nu
           { onConflict: 'business_id,recipient_email,kind,dedupe_key', ignoreDuplicates: true }
         )
         .select('id');
-      if (claimErr || !claimed || claimed.length === 0) continue;
+      if (claimErr || !claimed || claimed.length === 0) return 0;
       const rowId = claimed[0].id as number;
 
       const result = await sendCalendarEmail({
@@ -123,10 +134,11 @@ export async function sendCalendarNotification(email: CalendarEmail): Promise<nu
         await svc.from('calendar_notifications').update({ error: result.error.slice(0, 500) }).eq('id', rowId);
       } else {
         await svc.from('calendar_notifications').update({ sent_at: new Date().toISOString() }).eq('id', rowId);
-        sent++;
+        return 1;
       }
-    }
-    return sent;
+      return 0;
+    }));
+    return results.reduce<number>((a, b) => a + b, 0);
   } catch (err) {
     console.error('[calendar notify] failed:', err);
     return 0;

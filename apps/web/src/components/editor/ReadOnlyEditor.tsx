@@ -16,6 +16,7 @@ import { Typography } from '@tiptap/extension-typography';
 import { HorizontalRule } from '@tiptap/extension-horizontal-rule';
 import { Youtube } from '@tiptap/extension-youtube';
 import { Details, DetailsContent, DetailsSummary } from '@tiptap/extension-details';
+import { CalendarEmbedNode } from '@/components/editor/extensions/CalendarEmbedNode';
 import * as Y from 'yjs';
 
 interface ReadOnlyEditorProps {
@@ -76,6 +77,7 @@ export default function ReadOnlyEditor({ content, snapshot }: ReadOnlyEditorProp
       Details,
       DetailsSummary,
       DetailsContent,
+      CalendarEmbedNode,
     ];
 
     if (hasSnapshot) {

@@ -1,6 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { Node, NodeType, CreateNodePayload, Block, BlockType, Teamspace } from '@nexus/api/schema';
 import { extractMentions, stringifyTiptap } from '@/lib/extractMentions';
@@ -8,6 +9,17 @@ import { toUserError } from '@/lib/user-error';
 import { safeFetchText, UnsafeUrlError } from '@/lib/net/safe-fetch';
 import { decideStatusChange, isApprover as isCalendarApprover, isCalendarStatus, type CalendarStatus } from '@/lib/calendar/approval';
 import { calendarApproverIds, sendCalendarNotification } from '@/lib/calendar/notify';
+import {
+  countPendingChanges,
+  flushScheduleChanges,
+  isWatchedMove,
+  recordScheduleChange,
+} from '@/lib/calendar/schedule-changes';
+import { appendToNode, decodeSnapshot, proseMirrorToMarkdown } from '@/lib/docs/content';
+import type { TiptapDoc } from '@/lib/docs/markdown';
+import { getCurrentUser } from '@/lib/data/queries';
+import { mergeSnapshots } from '@/lib/docs/merge-snapshot';
+import { editorIdentity, hasYjsSnapshot, initialContentFromBlocks } from '@/lib/data/node-editor';
 
 /**
  * Invalidates the workspace shell (sidebar tree) only — never the whole app.
@@ -55,6 +67,36 @@ export async function updateYjsSnapshot(nodeId: string, snapshot: number[]) {
     return { error: toUserError(error, 'Couldn’t save your latest changes.') };
   }
 
+  return { success: true };
+}
+
+/**
+ * Autosave from an open editor (NexusEditor, GuestEditor): merges the editor's full
+ * Yjs state into the stored snapshot instead of replacing it, so a change the editor
+ * never received live (an accepted suggestion, an MCP append) is not erased.
+ * Imports that intend to REPLACE a page keep using updateYjsSnapshot.
+ */
+export async function mergeYjsSnapshot(nodeId: string, snapshot: number[]) {
+  const supabase = await createClient();
+  const [{ data: { user } }, { data: row }] = await Promise.all([
+    supabase.auth.getUser(),
+    supabase.from('nodes').select('yjs_snapshot').eq('id', nodeId).maybeSingle(),
+  ]);
+  if (!user) return { error: 'You’ve been signed out. Sign in again to keep saving.' };
+
+  const merged = mergeSnapshots(
+    decodeSnapshot((row?.yjs_snapshot ?? null) as string | null),
+    Uint8Array.from(snapshot),
+  );
+
+  const { error } = await supabase.rpc('save_yjs_snapshot', {
+    p_node_id: nodeId,
+    p_snapshot_hex: Buffer.from(merged).toString('hex'),
+  });
+  if (error) {
+    console.error(`[BACKEND] Error merging Yjs snapshot for node ${nodeId}:`, error);
+    return { error: toUserError(error, 'Couldn’t save your latest changes.') };
+  }
   return { success: true };
 }
 
@@ -1030,19 +1072,119 @@ export async function getCalendarEntries(businessId: string, year: number, month
   return { data: data ?? [], error: null };
 }
 
+const ENTRY_SELECT = '*, node:nodes(id, title, icon, type)';
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Entries dated between start and end (inclusive), for week or month views. */
+export async function getCalendarEntriesRange(businessId: string, start: string, end: string) {
+  if (!DATE_RE.test(start) || !DATE_RE.test(end)) return { data: [], error: 'Bad date range' };
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from('calendar_entries')
+    .select(ENTRY_SELECT)
+    .eq('business_id', businessId)
+    .gte('publish_date', start)
+    .lte('publish_date', end)
+    .order('publish_date', { ascending: true });
+  if (error) return { data: [], error: error.message };
+  return { data: data ?? [], error: null };
+}
+
+/** Ideas with no date yet (the unscheduled tray). */
+export async function getUnscheduledEntries(businessId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from('calendar_entries')
+    .select(ENTRY_SELECT)
+    .eq('business_id', businessId)
+    .is('publish_date', null)
+    .neq('status', 'cancelled')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) return { data: [], error: error.message };
+  return { data: data ?? [], error: null };
+}
+
+/**
+ * Copies a post: a new page with the same content and a new draft entry on
+ * the same date, unassigned approval. Editors and admins only (RLS on insert).
+ */
+export async function duplicateCalendarEntry(id: string) {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: 'Not authenticated' };
+
+  const { data: entry, error: entryErr } = await supabase
+    .from('calendar_entries')
+    .select('business_id, node_id, publish_date, platform, properties, assigned_to, node:nodes(title, icon, teamspace_id, yjs_snapshot)')
+    .eq('id', id)
+    .single();
+  if (entryErr || !entry) return { error: entryErr?.message ?? 'Post not found' };
+  const src = entry.node as unknown as { title: string | null; icon: string | null; teamspace_id: string | null; yjs_snapshot: string | null } | null;
+
+  const title = `${src?.title || 'Untitled'} (copy)`;
+  const { data: node, error: nodeErr } = await supabase
+    .from('nodes')
+    .insert({
+      business_id: entry.business_id,
+      type: 'document',
+      title,
+      name: title,
+      is_name_custom: false,
+      icon: src?.icon ?? null,
+      position: 0,
+      created_by: user.id,
+      teamspace_id: src?.teamspace_id ?? null,
+    })
+    .select(TREE_NODE_COLUMNS)
+    .single();
+  if (nodeErr || !node) return { error: nodeErr?.message ?? 'Could not copy the page' };
+
+  // The page's content and the new entry are independent writes.
+  const bytes = decodeSnapshot(src?.yjs_snapshot ?? null);
+  const copySnapshot = async () => {
+    if (!bytes) return;
+    const { error: snapErr } = await supabase.rpc('save_yjs_snapshot', {
+      p_node_id: node.id,
+      p_snapshot_hex: Buffer.from(bytes).toString('hex'),
+    });
+    if (snapErr) console.error('[Calendar] Copy: snapshot not saved:', snapErr);
+  };
+  const [, { data: copy, error: copyErr }] = await Promise.all([copySnapshot(), supabase
+    .from('calendar_entries')
+    .insert({
+      node_id: node.id,
+      business_id: entry.business_id,
+      publish_date: entry.publish_date,
+      status: 'draft',
+      platform: entry.platform,
+      properties: entry.properties ?? {},
+      assigned_to: entry.assigned_to,
+    })
+    .select(ENTRY_SELECT)
+    .single()]);
+  if (copyErr || !copy) {
+    await supabase.from('nodes').delete().eq('id', node.id);
+    return { error: copyErr?.message ?? 'Could not copy the post' };
+  }
+  return { data: copy, node: node as unknown as Node };
+}
+
 /**
  * Creates a new document node and links it to a calendar entry on the given date.
  */
 export async function createCalendarEntry(payload: {
   business_id: string;
   title: string;
-  publish_date: string; // 'YYYY-MM-DD'
+  publish_date: string | null; // 'YYYY-MM-DD', or null for an unscheduled idea
   teamspace_id?: string | null;
   status?: CalendarStatus;
   platform?: string | null;
   notes?: string | null;
   properties?: Record<string, unknown>;
   assigned_to?: string | null;
+  /** Body typed while creating; written into the post's page (its one body). */
+  body?: TiptapDoc | null;
 }) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -1081,7 +1223,7 @@ export async function createCalendarEntry(payload: {
         created_by: user.id,
         teamspace_id: payload.teamspace_id ?? null,
       })
-      .select('id, title, icon, type')
+      .select(TREE_NODE_COLUMNS)
       .single();
 
     if (nodeError || !node) {
@@ -1095,7 +1237,7 @@ export async function createCalendarEntry(payload: {
       .insert({
         node_id: node.id,
         business_id: payload.business_id,
-        publish_date: payload.publish_date,
+        publish_date: payload.publish_date || null,
         status: payload.status ?? 'draft',
         platform: payload.platform ?? null,
         notes: payload.notes ?? null,
@@ -1113,21 +1255,36 @@ export async function createCalendarEntry(payload: {
     }
 
     console.log(`[Calendar] Entry created: ${entry.id} → node ${node.id}`);
-    if (payload.assigned_to && payload.assigned_to !== user.id) {
-      await sendCalendarNotification({
+    if (payload.body?.content?.length) {
+      const md = proseMirrorToMarkdown(payload.body).trim();
+      if (md) {
+        try {
+          await appendToNode(supabase, payload.business_id, node.id, md);
+        } catch (e) {
+          // The post exists; only the body failed. Keep the text as notes so the
+          // side panel moves it into the page the first time it opens.
+          console.error('[Calendar] Could not write body into page:', e);
+          await supabase.from('calendar_entries').update({ notes: md }).eq('id', entry.id);
+        }
+      }
+    }
+    const assignee = payload.assigned_to;
+    if (assignee && assignee !== user.id) {
+      after(() => sendCalendarNotification({
         kind: 'assigned',
         businessId: payload.business_id,
         entryId: entry.id,
         nodeId: node.id,
-        postTitle: node.title,
-        recipientUserIds: [payload.assigned_to],
+        postTitle: node.title as string,
+        recipientUserIds: [assignee],
         headline: 'You were given this post on the content calendar.',
-        facts: [`Publish date: ${payload.publish_date}`, ...(payload.platform ? [`Platform: ${payload.platform}`] : [])],
+        facts: [`Publish date: ${payload.publish_date ?? 'not set'}`, ...(payload.platform ? [`Platform: ${payload.platform}`] : [])],
         dedupeKey: `${entry.id}:assigned:${payload.assigned_to}`,
-      });
+      }));
     }
-    revalidateWorkspace();
-    return { data: entry };
+    // No layout revalidation: the calendar merges the entry and the sidebar adds
+    // the page from the nexus:node-created event (both on the client).
+    return { data: entry, node: node as unknown as Node };
   } catch (err: any) {
     console.error('[Calendar] Unexpected error during creation:', err);
     return { error: err.message || 'An unexpected error occurred' };
@@ -1143,12 +1300,14 @@ export async function createCalendarEntry(payload: {
 export async function updateCalendarEntry(
   id: string,
   updates: {
-    publish_date?: string;
+    publish_date?: string | null;
     status?: CalendarStatus;
     platform?: string | null;
     notes?: string | null;
     properties?: Record<string, unknown>;
     assigned_to?: string | null;
+    /** The post's title lives on its backing page (nodes.title). */
+    title?: string;
   }
 ) {
   const supabase = await createClient();
@@ -1166,6 +1325,7 @@ export async function updateCalendarEntry(
   for (const k of ['publish_date', 'platform', 'notes', 'properties', 'assigned_to'] as const) {
     if (updates[k] !== undefined) patch[k] = updates[k];
   }
+  if (patch.publish_date === '') patch.publish_date = null;
 
   let notify: 'approvers' | 'assignee' | null = null;
   const from = current.status as CalendarStatus;
@@ -1195,55 +1355,136 @@ export async function updateCalendarEntry(
     notify = decision.notify;
   }
 
-  const { data, error } = await supabase
-    .from('calendar_entries')
-    .update(patch)
-    .eq('id', id)
-    .select('*, node:nodes(id, title, icon, type)')
-    .single();
+  // The title lives on the page (nodes); the rest on the entry. Independent
+  // rows, so both writes go out together. The entry is read after the title
+  // write so the returned node title is current.
+  const writeTitle = async () => {
+    if (typeof updates.title !== 'string') return null;
+    const title = updates.title.trim() || 'Untitled';
+    // Keep the sidebar name in step unless someone named it separately.
+    const { error: e1 } = await supabase.from('nodes').update({ title }).eq('id', current.node_id);
+    if (e1) return e1.message;
+    await supabase.from('nodes').update({ name: title }).eq('id', current.node_id).eq('is_name_custom', false);
+    return null;
+  };
+  const SELECT = '*, node:nodes(id, title, icon, type)';
+  let data: any = null;
+  let error: { message: string } | null = null;
+  if (typeof updates.title !== 'string') {
+    // The common case (a drag, a status change): update and read back at once.
+    ({ data, error } = Object.keys(patch).length > 0
+      ? await supabase.from('calendar_entries').update(patch).eq('id', id).select(SELECT).single()
+      : await supabase.from('calendar_entries').select(SELECT).eq('id', id).single());
+  } else {
+    const writeEntry = () =>
+      Object.keys(patch).length > 0
+        ? supabase.from('calendar_entries').update(patch).eq('id', id)
+        : Promise.resolve({ error: null });
+    const [titleErr, { error: patchErr }] = await Promise.all([writeTitle(), writeEntry()]);
+    if (titleErr) return { error: titleErr };
+    ({ data, error } = patchErr
+      ? { data: null, error: patchErr }
+      : await supabase.from('calendar_entries').select(SELECT).eq('id', id).single());
+  }
 
   if (error) {
     console.error('[Calendar] Error updating entry:', error);
     return { error: error.message };
   }
 
-  // Emails, after the change has landed.
-  const node = current.node as unknown as { title: string | null; created_by: string | null } | null;
-  const postTitle = node?.title || 'Untitled';
-  const assignee = (patch.assigned_to as string | null | undefined) ?? (current.assigned_to as string | null);
-  const { data: me } = await supabase.from('users').select('full_name, email').eq('id', user.id).single();
-  const who = me?.full_name || me?.email?.split('@')[0] || 'Someone';
-  const facts = [`Publish date: ${data.publish_date ?? current.publish_date ?? 'not set'}`];
-  const stamp = Date.now();
-
-  if (patch.assigned_to && patch.assigned_to !== current.assigned_to) {
-    await sendCalendarNotification({
-      kind: 'assigned', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
-      recipientUserIds: [patch.assigned_to as string], excludeUserIds: [user.id],
-      headline: `${who} gave you this post on the content calendar.`, facts,
-      dedupeKey: `${id}:assigned:${patch.assigned_to}:${stamp}`,
-    });
-  }
-  if (notify === 'approvers') {
+  // Rescheduling a post approvers have seen: keep its status, record the move
+  // for the mover's digest (sent when they're done), not an email per drag.
+  let scheduleChanged = false;
+  let pendingMoves: number | undefined;
+  if (
+    'publish_date' in patch &&
+    isWatchedMove(from, (current.publish_date as string | null) ?? null, (patch.publish_date as string | null) ?? null)
+  ) {
     const svc = (await import('@/lib/supabase/service')).createServiceClient();
-    await sendCalendarNotification({
-      kind: 'review_requested', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
-      recipientUserIds: await calendarApproverIds(svc, current.business_id), excludeUserIds: [user.id],
-      headline: `${who} finished this post and it's waiting for your approval.`, facts,
-      dedupeKey: `${id}:review:${stamp}`,
+    await recordScheduleChange(svc, {
+      businessId: current.business_id as string,
+      entryId: id,
+      movedBy: user.id,
+      from: (current.publish_date as string | null) ?? null,
+      to: (patch.publish_date as string | null) ?? null,
+      status: from,
     });
-  } else if (notify === 'assignee') {
-    const approved = patch.status === 'approved';
-    await sendCalendarNotification({
-      kind: approved ? 'approved' : 'changes_requested', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
-      recipientUserIds: [assignee, node?.created_by].filter((x): x is string => Boolean(x)), excludeUserIds: [user.id],
-      headline: approved ? `${who} approved this post. It can be scheduled.` : `${who} asked for changes. The notes and comments say what.`,
-      facts,
-      quote: approved ? null : ((data.notes as string | null) ?? null),
-      dedupeKey: `${id}:${approved ? 'approved' : 'changes'}:${stamp}`,
+    scheduleChanged = true;
+    // Saves the client a second round trip to refresh the "notify approvers" bar.
+    pendingMoves = await countPendingChanges(svc, current.business_id as string, user.id);
+  }
+
+  // Emails go out after the response, so the person isn't kept waiting on them.
+  const sendAssigned = Boolean(patch.assigned_to && patch.assigned_to !== current.assigned_to);
+  if (sendAssigned || notify) {
+    const userId = user.id;
+    after(async () => {
+      const node = current.node as unknown as { title: string | null; created_by: string | null } | null;
+      const postTitle = node?.title || 'Untitled';
+      const assignee = (patch.assigned_to as string | null | undefined) ?? (current.assigned_to as string | null);
+      const svc = (await import('@/lib/supabase/service')).createServiceClient();
+      const { data: me } = await svc.from('users').select('full_name, email').eq('id', userId).single();
+      const who = me?.full_name || me?.email?.split('@')[0] || 'Someone';
+      const facts = [`Publish date: ${data.publish_date ?? current.publish_date ?? 'not set'}`];
+      const stamp = Date.now();
+
+      if (sendAssigned) {
+        await sendCalendarNotification({
+          kind: 'assigned', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
+          recipientUserIds: [patch.assigned_to as string], excludeUserIds: [userId],
+          headline: `${who} gave you this post on the content calendar.`, facts,
+          dedupeKey: `${id}:assigned:${patch.assigned_to}:${stamp}`,
+        });
+      }
+      if (notify === 'approvers') {
+        await sendCalendarNotification({
+          kind: 'review_requested', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
+          recipientUserIds: await calendarApproverIds(svc, current.business_id), excludeUserIds: [userId],
+          headline: `${who} finished this post and it's waiting for your approval.`, facts,
+          dedupeKey: `${id}:review:${stamp}`,
+        });
+      } else if (notify === 'assignee') {
+        const approved = patch.status === 'approved';
+        await sendCalendarNotification({
+          kind: approved ? 'approved' : 'changes_requested', businessId: current.business_id, entryId: id, nodeId: current.node_id, postTitle,
+          recipientUserIds: [assignee, node?.created_by].filter((x): x is string => Boolean(x)), excludeUserIds: [userId],
+          headline: approved ? `${who} approved this post. It can be scheduled.` : `${who} asked for changes. The notes and comments say what.`,
+          facts,
+          quote: approved ? null : ((data.notes as string | null) ?? null),
+          dedupeKey: `${id}:${approved ? 'approved' : 'changes'}:${stamp}`,
+        });
+      }
     });
   }
-  return { data };
+  return { data, scheduleChanged, pendingMoves };
+}
+
+/** How many of my reschedules approvers haven't been told about yet. */
+export async function getPendingScheduleChanges(businessId: string) {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { count: 0 };
+  const svc = (await import('@/lib/supabase/service')).createServiceClient();
+  // Only my own moves are counted; the membership check runs alongside.
+  const [{ data: member }, count] = await Promise.all([
+    supabase.from('business_members').select('role').eq('business_id', businessId).eq('user_id', user.id).maybeSingle(),
+    countPendingChanges(svc, businessId, user.id),
+  ]);
+  return { count: member ? count : 0 };
+}
+
+/** "Done rearranging": send my pending reschedules to the approvers as one email. */
+export async function notifyScheduleChanges(businessId: string) {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: 'Not authenticated' };
+  const { data: member } = await supabase
+    .from('business_members').select('role').eq('business_id', businessId).eq('user_id', user.id).maybeSingle();
+  if (!member) return { error: 'Not a member of this workspace' };
+  const svc = (await import('@/lib/supabase/service')).createServiceClient();
+  // The moves are claimed now (so the bar clears and nothing sends twice);
+  // the email itself goes out after the response.
+  return { sent: await flushScheduleChanges(svc, businessId, user.id, { defer: after }) };
 }
 
 /**
@@ -1299,20 +1540,46 @@ export async function getCalendarTeam(businessId: string) {
 }
 
 /**
- * Deletes a calendar entry (does NOT delete the backing node).
+ * Deletes a post: its backing page and, through the node_id ON DELETE CASCADE,
+ * the calendar entry. calendar_entries has no DELETE policy, and only ADMINs
+ * may delete nodes under RLS, so this checks membership here (EDITOR or ADMIN
+ * of the entry's workspace) and then deletes with the service client.
  */
 export async function deleteCalendarEntry(id: string) {
   const supabase = await createClient();
-  const { error } = await supabase
-    .from('calendar_entries')
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: 'Not authenticated' };
+
+  // Read through RLS: a user who can't see the entry can't delete it. My
+  // memberships are fetched alongside rather than after.
+  const [{ data: entry, error: readErr }, { data: memberships }] = await Promise.all([
+    supabase.from('calendar_entries').select('id, business_id, node_id').eq('id', id).maybeSingle(),
+    supabase.from('business_members').select('business_id, role').eq('user_id', user.id),
+  ]);
+  if (readErr) return { error: readErr.message };
+  if (!entry) return { error: 'Post not found' };
+
+  const member = (memberships ?? []).find((m) => m.business_id === entry.business_id);
+  if (member?.role !== 'ADMIN' && member?.role !== 'EDITOR') {
+    return { error: 'Only editors and admins can delete posts.' };
+  }
+
+  const svc = (await import('@/lib/supabase/service')).createServiceClient();
+  const { data: deleted, error } = await svc
+    .from('nodes')
     .delete()
-    .eq('id', id);
+    .eq('id', entry.node_id)
+    .eq('business_id', entry.business_id)
+    .select('id');
 
   if (error) {
     console.error('[Calendar] Error deleting entry:', error);
     return { error: error.message };
   }
-  return { success: true };
+  if (!deleted || deleted.length === 0) return { error: 'Post could not be deleted' };
+  // No layout revalidation: the calendar removes the card and the sidebar drops
+  // the page from the nexus:node-deleted event (both on the client).
+  return { success: true, nodeId: entry.node_id as string };
 }
 
 /**
@@ -1328,6 +1595,69 @@ export async function getCalendarEntryByNodeId(nodeId: string) {
 
   if (error) return null;
   return data;
+}
+
+/**
+ * Everything the calendar side panel needs to open a post's page in the real
+ * editor. Posts used to keep a separate plain-text body in
+ * calendar_entries.notes; the first time such a post is opened, that text is
+ * appended to the page and the column is cleared, so each post has one body.
+ */
+export async function getPostEditor(entryId: string) {
+  const supabase = await createClient();
+  const [user, { data: entry, error: entryErr }] = await Promise.all([
+    getCurrentUser(),
+    supabase
+      .from('calendar_entries')
+      .select('id, business_id, node_id, notes, node:nodes(id, business_id, yjs_snapshot)')
+      .eq('id', entryId)
+      .maybeSingle(),
+  ]);
+  if (!user) return { error: 'Not authenticated' };
+  if (entryErr) return { error: entryErr.message };
+  if (!entry) return { error: 'Post not found' };
+
+  let notesMoved = false;
+  const notes = (entry.notes as string | null)?.trim();
+  if (notes) {
+    try {
+      await appendToNode(supabase, entry.business_id as string, entry.node_id as string, notes, {
+        heading: 'Notes',
+      });
+      await supabase.from('calendar_entries').update({ notes: null }).eq('id', entry.id);
+      notesMoved = true;
+    } catch (e) {
+      // Leave the notes where they are; the panel shows them read-only.
+      console.error('[Calendar] Could not move notes into page:', e);
+    }
+  }
+
+  // Moving notes changes the page, so only then is it read again.
+  let node = entry.node as unknown as { id: string; business_id: string; yjs_snapshot: string | null } | null;
+  if (notesMoved || !node) {
+    const { data: fresh, error: nodeErr } = await supabase
+      .from('nodes')
+      .select('id, business_id, yjs_snapshot')
+      .eq('id', entry.node_id)
+      .single();
+    if (nodeErr || !fresh) return { error: nodeErr?.message ?? 'Page not found' };
+    node = fresh as typeof node;
+  }
+  if (!node) return { error: 'Page not found' };
+
+  const blocks = hasYjsSnapshot(node.yjs_snapshot) ? [] : await getBlocks(node.id as string);
+  const { userName, userColor } = editorIdentity(user);
+  return {
+    data: {
+      nodeId: node.id as string,
+      businessId: node.business_id as string,
+      snapshot: (node.yjs_snapshot as string | null) ?? null,
+      initialContent: initialContentFromBlocks(blocks as { type: string; content: any }[]),
+      userName,
+      userColor,
+      leftoverNotes: notesMoved ? null : notes || null,
+    },
+  };
 }
 
 // ─── Import Actions ───────────────────────────────────────────────────────────

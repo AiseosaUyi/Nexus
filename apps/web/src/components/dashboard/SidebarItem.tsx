@@ -196,19 +196,23 @@ export default function SidebarItem({ node, level = 0 }: SidebarItemProps) {
 
 
             {/* Mobile-friendly Actions (Always visible or easier to trigger on touch) */}
-            <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+            <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity">
               <button 
                 onClick={handleAddChild}
                 className="w-5 h-5 flex items-center justify-center hover:bg-foreground/10 rounded-sm text-muted hover:text-foreground transition-colors"
                 title="Add Page"
+                aria-label={`Add a page inside ${(node.name || node.title) || 'Untitled'}`}
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
               
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild>
-                  <button className="w-5 h-5 flex items-center justify-center hover:bg-foreground/10 rounded-sm text-muted hover:text-foreground transition-colors">
-                    <MoreHorizontal className="w-3.5 h-3.5" />
+                  <button
+                    aria-label={`More options for ${(node.name || node.title) || 'Untitled'}`}
+                    className="w-5 h-5 flex items-center justify-center hover:bg-foreground/10 rounded-sm text-muted hover:text-foreground transition-colors"
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5" aria-hidden />
                   </button>
                 </DropdownMenu.Trigger>
                 

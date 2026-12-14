@@ -307,6 +307,15 @@ export default function CommentSidebar({
       .filter(t => !t.is_resolved || resolveStatus[t.id] === 'done');
   }, [threads, resolveStatus]);
 
+  // Deep links (?thread=) and editor clicks: bring the active thread into view once it has loaded.
+  const hasActiveThread = !!activeThreadId && visibleThreads.some(t => t.id === activeThreadId);
+  useEffect(() => {
+    if (!hasActiveThread || !activeThreadId) return;
+    document
+      .querySelector(`[data-thread-id="${CSS.escape(activeThreadId)}"]`)
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [hasActiveThread, activeThreadId]);
+
   const activeCount = visibleThreads.length;
 
   if (!isOpen) return null;
@@ -360,6 +369,7 @@ export default function CommentSidebar({
             return (
               <div
                 key={thread.id}
+                data-thread-id={thread.id}
                 onClick={() => handleSelectThread(thread)}
                 className={cn(
                   'group relative flex flex-col rounded-xl border p-3 transition-all cursor-pointer',

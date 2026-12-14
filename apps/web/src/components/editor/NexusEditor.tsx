@@ -22,11 +22,12 @@ import { Callout } from './extensions/Callout';
 import { Audio } from './extensions/Audio';
 import { File } from './extensions/File';
 import { PageLink } from './extensions/PageLink';
+import { CalendarEmbed } from './extensions/CalendarEmbed';
 import { Comment } from './extensions/Comment';
 import { Mention, mentionSuggestion } from './extensions/Mention';
 import { BlockType } from '@nexus/api/schema';
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import { syncBlocks, updateYjsSnapshot, getTeamMembers } from '@/app/(dashboard)/w/[workspace_slug]/actions';
+import { syncBlocks, mergeYjsSnapshot, getTeamMembers } from '@/app/(dashboard)/w/[workspace_slug]/actions';
 import { useDebouncedCallback } from 'use-debounce';
 import { createClient } from '@/lib/supabase/client';
 import { SupabaseYjsProvider } from '@/lib/realtime/SupabaseYjsProvider';
@@ -152,7 +153,7 @@ export default function NexusEditor({
     let message: string | null = null;
     try {
       const snapshot = Y.encodeStateAsUpdate(ydoc);
-      const result = await updateYjsSnapshot(nodeId, Array.from(snapshot));
+      const result = await mergeYjsSnapshot(nodeId, Array.from(snapshot));
       if (result && 'error' in result && result.error) message = result.error;
     } catch {
       message = 'Couldn’t reach the server to save your changes.';
@@ -179,6 +180,7 @@ export default function NexusEditor({
     const typeMap: Record<string, string> = {
       bulletList: 'list', orderedList: 'list', taskList: 'list',
       blockquote: 'quote', codeBlock: 'code', horizontalRule: 'divider',
+      calendarEmbed: 'embed',
     };
     const skipTypes = new Set(['listItem', 'taskItem', 'tableRow', 'tableCell', 'tableHeader']);
     const blockPayloads = (json.content || [])
@@ -244,6 +246,7 @@ export default function NexusEditor({
       Audio,
       File,
       PageLink,
+      CalendarEmbed.configure({ businessId: businessId ?? null }),
       Comment.configure({
         HTMLAttributes: {
           onClick: (e: any) => {
@@ -508,8 +511,11 @@ export default function NexusEditor({
   }, [editor, debouncedBroadcastThreadIds]);
 
   // 8. Cleanup
+  // connect/release (not destroy) so React's dev double-mount keeps a live
+  // channel instead of a CLOSED one; release closes on the next tick.
   useEffect(() => {
-    return () => { provider.destroy(); };
+    provider.connect();
+    return () => { provider.release(); };
   }, [provider]);
 
   const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {

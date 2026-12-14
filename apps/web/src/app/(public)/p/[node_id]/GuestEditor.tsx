@@ -22,6 +22,7 @@ import { Typography } from '@tiptap/extension-typography';
 import { HorizontalRule } from '@tiptap/extension-horizontal-rule';
 import { Youtube } from '@tiptap/extension-youtube';
 import { Details, DetailsContent, DetailsSummary } from '@tiptap/extension-details';
+import { CalendarEmbedNode } from '@/components/editor/extensions/CalendarEmbedNode';
 import { useDebouncedCallback } from 'use-debounce';
 import * as Y from 'yjs';
 import { Loader2, Check } from 'lucide-react';
@@ -69,8 +70,8 @@ export default function GuestEditor({ nodeId, initialSnapshot }: GuestEditorProp
     setSaveStatus('saving');
     try {
       const update = Y.encodeStateAsUpdate(ydoc);
-      const { updateYjsSnapshot } = await import('@/app/(dashboard)/w/[workspace_slug]/actions');
-      const result = await updateYjsSnapshot(nodeId, Array.from(update));
+      const { mergeYjsSnapshot } = await import('@/app/(dashboard)/w/[workspace_slug]/actions');
+      const result = await mergeYjsSnapshot(nodeId, Array.from(update));
       if ((result as { error?: string })?.error) {
         setSaveStatus('error');
         return;
@@ -103,6 +104,7 @@ export default function GuestEditor({ nodeId, initialSnapshot }: GuestEditorProp
       Details,
       DetailsSummary,
       DetailsContent,
+      CalendarEmbedNode,
       // @ts-ignore — Tiptap v2/v3 peer mismatch
       Collaboration.configure({ document: ydoc }),
     ],

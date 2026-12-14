@@ -702,8 +702,8 @@ export default function PageHeader({ title: initialTitle, icon: initialIcon, cov
             </div>
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
-                <button className="p-1 hover:bg-hover rounded transition-all cursor-pointer text-foreground/80 outline-none">
-                  <MoreHorizontal className="w-4 h-4" />
+                <button aria-label="Page options" className="p-1 hover:bg-hover rounded transition-all cursor-pointer text-foreground/80 outline-none focus-visible:ring-2 focus-visible:ring-cta/40">
+                  <MoreHorizontal className="w-4 h-4" aria-hidden />
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
@@ -783,6 +783,8 @@ export default function PageHeader({ title: initialTitle, icon: initialIcon, cov
             </button>
             <button 
               onClick={removeIcon}
+              aria-label="Remove icon"
+              title="Remove icon"
               className="absolute -top-1 -right-1 bg-background border border-border rounded-full p-1 opacity-0 group-hover/icon:opacity-100 transition-opacity hover:text-red-500 shadow-sm cursor-pointer z-30"
             >
               <MoreHorizontal className="w-3 h-3" />

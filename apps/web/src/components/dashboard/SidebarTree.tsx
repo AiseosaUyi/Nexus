@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { createNode, updateNode, createTeamspace } from '@/app/(dashboard)/w/[workspace_slug]/actions';
 import { useRouter } from 'next/navigation';
 import { DndContext, PointerSensor, useSensor, useSensors, DragEndEvent } from '@dnd-kit/core';
+import NotificationBell from './NotificationBell';
 import { useDialog } from '@/components/providers/DialogProvider';
 
 interface SidebarTreeProps {
@@ -54,8 +55,17 @@ export default function SidebarTree({
     const handleNodeCreated = (e: CustomEvent<{ node: Node }>) => {
       setNodes(prev => [...prev, e.detail.node]);
     };
+    // Pages deleted elsewhere (e.g. a calendar post) leave the tree without a
+    // full layout re-render.
+    const handleNodeDeleted = (e: CustomEvent<{ nodeId: string }>) => {
+      setNodes(prev => prev.filter(n => n.id !== e.detail.nodeId));
+    };
     window.addEventListener('nexus:node-created', handleNodeCreated as EventListener);
-    return () => window.removeEventListener('nexus:node-created', handleNodeCreated as EventListener);
+    window.addEventListener('nexus:node-deleted', handleNodeDeleted as EventListener);
+    return () => {
+      window.removeEventListener('nexus:node-created', handleNodeCreated as EventListener);
+      window.removeEventListener('nexus:node-deleted', handleNodeDeleted as EventListener);
+    };
   }, []);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
@@ -154,14 +164,17 @@ export default function SidebarTree({
         
         {/* Unified Top Navigation */}
         <div className="px-3 mb-2 space-y-0.5">
+          <div className="flex items-center gap-1">
           <button 
             onClick={() => setIsSearchOpen(true)}
-            className="flex items-center gap-2 w-full p-1.5 hover:bg-hover rounded-md transition-colors cursor-pointer outline-none text-[14px] group"
+            className="flex items-center gap-2 flex-1 min-w-0 p-1.5 hover:bg-hover rounded-md transition-colors cursor-pointer outline-none text-[14px] group"
           >
             <Search className="w-4 h-4 text-foreground/40 group-hover:text-foreground shrink-0" strokeWidth={2} />
             <span className="text-foreground/70 group-hover:text-foreground font-medium">Search</span>
             <kbd className="ml-auto text-[10px] text-foreground/30 group-hover:text-foreground/60 font-mono tracking-widest leading-none">⌘K</kbd>
           </button>
+          <NotificationBell businessId={businessId} workspaceSlug={workspaceSlug} />
+          </div>
           
           <Link href={`/w/${workspaceSlug}/dashboard`} className="block">
             <button className="flex items-center gap-2 w-full p-1.5 hover:bg-hover rounded-md transition-colors cursor-pointer outline-none text-[14px] group">
@@ -218,7 +231,9 @@ export default function SidebarTree({
               if (result.data) setTeamspaces(prev => [...prev, result.data]);
             }
           }}
-          className="opacity-0 group-hover/section:opacity-60 hover:opacity-100 p-0.5 rounded-sm hover:bg-hover transition-all cursor-pointer text-muted"
+          aria-label="New teamspace"
+          title="New teamspace"
+          className="opacity-0 group-hover/section:opacity-60 hover:opacity-100 focus-visible:opacity-100 p-0.5 rounded-sm hover:bg-hover transition-all cursor-pointer text-muted"
         >
           <Plus className="w-3.5 h-3.5" strokeWidth={2} />
         </button>
@@ -254,7 +269,9 @@ export default function SidebarTree({
                 </button>
                 <button
                   onClick={() => handleCreateNode('document')}
-                  className="opacity-0 group-hover/private:opacity-60 hover:opacity-100 p-0.5 rounded-sm hover:bg-hover transition-all cursor-pointer text-muted"
+                  aria-label="New private page"
+                  title="New private page"
+                  className="opacity-0 group-hover/private:opacity-60 hover:opacity-100 focus-visible:opacity-100 p-0.5 rounded-sm hover:bg-hover transition-all cursor-pointer text-muted"
                 >
                   <Plus className="w-3.5 h-3.5" strokeWidth={2} />
                 </button>
@@ -277,6 +294,7 @@ export default function SidebarTree({
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
         nodes={nodes}
+        businessId={businessId}
       />
 
       {/* Import Modal */}

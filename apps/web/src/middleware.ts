@@ -25,11 +25,17 @@ export async function middleware(request: NextRequest) {
     }
   );
 
-  // Refresh session on every request — fail open if auth service is unreachable
-  let user = null;
+  // Refresh session on every request — fail open if auth service is unreachable.
+  // getClaims() refreshes an expiring session like getUser() did, but verifies
+  // the JWT locally when the project uses asymmetric signing keys (no network
+  // round trip on every request and server action). With the legacy HS256
+  // secret it falls back to getUser() itself, so it is never less safe.
+  // Only "is anyone signed in" is needed here; pages and actions still load
+  // the full user themselves.
+  let user: { id: string } | null = null;
   try {
-    const { data } = await supabase.auth.getUser();
-    user = data.user;
+    const { data } = await supabase.auth.getClaims();
+    user = data?.claims?.sub ? { id: data.claims.sub } : null;
   } catch {
     // Auth service unreachable — let the request pass through.
     // Protected pages will re-check auth server-side and redirect if needed.
@@ -75,6 +81,6 @@ export const config = {
     // Skips: Next internals, static assets, and bearer-token APIs (MCP, OAuth,
     // Command Center) that never use the Supabase session cookie — so they
     // don't pay for a Supabase Auth round trip on every request.
-    '/((?!_next/static|_next/image|favicon.ico|\\.well-known|api/mcp|api/oauth|api/command|api/cron|api/csp-report|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?|css|js|map|txt|xml)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|\\.well-known|api/mcp|api/oauth|api/command|api/cron|api/calendar/ical|api/csp-report|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?|css|js|map|txt|xml)$).*)',
   ],
 };

@@ -175,6 +175,7 @@ Button colors MUST use design tokens, never hardcoded `text-white`. Use `bg-cta 
 **Cross-component communication via custom events** — use `window.dispatchEvent` for decoupled updates rather than prop drilling:
 - `nexus:saving` — triggers save indicator in `PageHeader`
 - `nexus:node-created` — optimistically adds a node to `SidebarTree` state (avoids the `router.push` + `router.refresh` conflict where refresh cancels navigation)
+- `nexus:node-deleted` — removes a node from `SidebarTree` state. Calendar create/duplicate/delete use these two events instead of `revalidatePath(..., 'layout')`, which re-rendered the whole shell (~10 DB round trips) inside the action
 - `nexus:apply-comment` / `nexus:open-comment` — wires editor comment marks to `CommentSidebar`
 
 **`router.push` + `router.refresh` conflict** — calling both in the same tick causes the refresh to override the push in Next.js App Router's action queue. Pattern: dispatch `nexus:node-created` for optimistic sidebar update instead of `router.refresh()` after `router.push()`.
@@ -257,7 +258,7 @@ Migrations are plain SQL files in `database/migrations/` and must be applied in 
 3. Update `packages/api/schema.ts` to match
 4. Update RLS policies if needed (check `11_fix_nodes_rls.sql` for the pattern)
 
-**All migrations through `35_restore_blocks_write_policies.sql` must be applied for the current codebase** (34 and 35 were applied to production on 2026-11-18).
+**All migrations through `44_calendar_suggestions.sql` must be applied for the current codebase** (34 and 35 were applied to production on 2026-11-18; 37 and 38 on 2026-12-14).
 
 > **Production can drift from this folder.** In Nov 2026 the live `blocks` table was found with only SELECT policies (and a `check_is_business_member()` helper that isn't in any migration) — every app write was silently refused. Before trusting a policy from the repo, check the live one: `select policyname, cmd from pg_policies where tablename = '<table>';`
 
@@ -275,6 +276,13 @@ Migrations are plain SQL files in `database/migrations/` and must be applied in 
 - `33_fix_business_scoped_rls_policies.sql` — **security fix**: the mirror-image bug (unqualified `business_id` binding to `business_members.business_id` instead of the outer table's) made `assets`, `calendar_entries`, `opportunities`, `platform_health`, and `command_action_log`'s policies cross-tenant — any signed-up user could read/write another workspace's rows via a direct PostgREST call, independent of app code. `business_members` itself is unaffected (already fixed correctly in `23_fix_business_members_rls.sql`, which needs a `SECURITY DEFINER` helper rather than a qualified column, since it's self-referential). See `.claude/security/REVIEW-2026-09-22.md` for the full writeup.
 - `34_security_and_data_integrity.sql` — Nov 2026 audit: owner can SELECT their own `businesses` row (fixes "new row violates row-level security policy" on Create workspace), closes the `comments` FOR ALL insert hole, binds `accept_invitation` to the invited email, limits `node_shares` writes to editors/admins, adds the `nodes_guard_protected_columns` trigger (shared guests can edit content only), makes `save_yjs_snapshot` raise on an RLS-blocked write, adds the atomic `replace_node_blocks()` RPC, and `realtime.messages` policies for private `node:<id>` channels
 - `35_restore_blocks_write_policies.sql` — restores the INSERT/UPDATE/DELETE policies on `blocks` that were missing in production (drift)
+- `37_calendar_review_links.sql` — client review links (token stored hashed; advisory approve/comment from `/review/[token]`, never changes a post's status)
+- `38_calendar_schedule_changes.sql` — records reschedules of in-review/approved/scheduled posts (status is kept), one open row per post per mover; sent to approvers as one digest via the calendar's "Done, notify approvers" button, a page-leave beacon (`/api/calendar/schedule-changes`), or the daily cron after 30 minutes
+- `39_calendar_notification_reads.sql` — `read_at` on `calendar_notifications` + `mark_calendar_notifications_read()` (SECURITY DEFINER; only the caller's own rows) for the sidebar notification bell
+- `40_calendar_templates_and_series.sql` / `41_calendar_entry_variants.sql` — post templates, repeating posts (`calendar_series`, `calendar_entries.series_id`; the daily cron tops each series up 8 weeks ahead via `extendSeries`), and per-channel caption versions
+- `42_calendar_post_results.sql` — per-post results (manual or MCP `nexus_record_post_results`); feeds `/w/<slug>/calendar/report`
+- `43_calendar_feeds.sql` — hashed tokens for the iCal feed (`/api/calendar/ical/<token>`) and the read-only share page (`/share/calendar/<token>`)
+- `44_calendar_suggestions.sql` — suggested edits on a post's text; accepting applies a Yjs diff via `lib/docs/write-doc.ts`
 
 > **RLS pattern, learned three times now (`11`, `23`, `32`/`33`):** in a `using (exists (select 1 from business_members bm where bm.business_id = business_id and bm.user_id = auth.uid()))` policy, the unqualified `business_id` binds to whichever table in scope has that column *closest in* — usually `bm.business_id` (a silent wrong bind, not an ambiguity error), never the outer row. Always qualify explicitly: `bm.business_id = <table>.business_id`. Exception: a policy on `business_members` checking `business_members` itself is self-referential and even the qualified form recurses (`infinite recursion detected in policy for relation business_members`) — that case needs a `SECURITY DEFINER` helper function (`is_business_member()`/`is_business_admin()`) instead, which bypasses RLS internally and breaks the cycle.
 

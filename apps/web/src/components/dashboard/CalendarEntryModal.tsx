@@ -24,6 +24,7 @@ import {
   Clock,
   User,
   Expand,
+  Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import Link from 'next/link';
@@ -37,7 +38,42 @@ import {
 } from '@/app/(dashboard)/w/[workspace_slug]/actions';
 import type { CalendarEntryWithNode } from './ContentCalendar';
 
+import ReviewLinkPanel from './ReviewLinkPanel';
+import PostHistory from './PostHistory';
+import RepeatPicker, { type RepeatValue } from './RepeatPicker';
+import TemplatePicker from './TemplatePicker';
+import ChannelVariants from './ChannelVariants';
+import { createSeries } from '@/app/(dashboard)/w/[workspace_slug]/series-actions';
+import PostResults, { shouldShowResults } from './PostResults';
+import SuggestionsPanel from './SuggestionsPanel';
+import { loadPost } from '@/lib/calendar/post-editor-prefetch';
+
 const MiniEditor = dynamic(() => import('@/components/editor/MiniEditor'), { ssr: false });
+// The post's own page, in the same collaborative editor as the full-page view.
+const NexusEditor = dynamic(() => import('@/components/editor/NexusEditor'), {
+  ssr: false,
+  loading: () => <EditorSkeleton />,
+});
+
+function EditorSkeleton() {
+  return (
+    <div className="space-y-3 pt-2" aria-hidden>
+      <div className="h-3 w-2/3 rounded bg-foreground/[0.06] animate-pulse" />
+      <div className="h-3 w-1/2 rounded bg-foreground/[0.06] animate-pulse" />
+      <div className="h-3 w-3/5 rounded bg-foreground/[0.06] animate-pulse" />
+    </div>
+  );
+}
+
+type PostEditorData = {
+  nodeId: string;
+  businessId: string;
+  snapshot: string | null;
+  initialContent: Record<string, unknown>;
+  userName: string;
+  userColor: string;
+  leftoverNotes: string | null;
+};
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -49,7 +85,10 @@ interface Props {
   workspaceSlug: string;
   onClose: () => void;
   onCreated: (entry: CalendarEntryWithNode) => void;
-  onUpdated: (entry: CalendarEntryWithNode) => void;
+  /** pendingMoves: the server's count of unannounced reschedules, when it changed. */
+  onUpdated: (entry: CalendarEntryWithNode, pendingMoves?: number) => void;
+  /** Deletes the post (and its page). Resolves with an error message on failure. */
+  onDelete?: (id: string) => Promise<string | null>;
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -96,6 +135,7 @@ export default function CalendarEntryModal({
   onClose,
   onCreated,
   onUpdated,
+  onDelete,
 }: Props) {
   const router = useRouter();
   const isEditMode = !!entry;
@@ -105,8 +145,13 @@ export default function CalendarEntryModal({
   const [status, setStatus]         = useState<string>(entry?.status ?? 'draft');
   const [platform, setPlatform]     = useState(entry?.platform ?? '');
   const [assignedTo, setAssignedTo] = useState<string>(entry?.assigned_to ?? '');
+  const [openSuggestionCount, setOpenSuggestionCount] = useState(0);
   const [team, setTeam] = useState<{ members: { id: string; name: string }[]; canApprove: boolean }>({ members: [], canApprove: false });
   const [notes, setNotes]           = useState(entry?.notes ?? '');
+  const [bodyJSON, setBodyJSON]     = useState<any>(null);
+  const [repeat, setRepeat] = useState<RepeatValue>(null);
+  const [postEditor, setPostEditor] = useState<PostEditorData | null>(null);
+  const [editorError, setEditorError] = useState<string | null>(null);
   const [properties, setProperties] = useState<Record<string, any>>(entry?.properties ?? {});
   const [showStatusMenu, setShowStatusMenu]       = useState(false);
   const [showPropertyPicker, setShowPropertyPicker] = useState(false);
@@ -114,6 +159,8 @@ export default function CalendarEntryModal({
   const [isSubmitting, startTransition]           = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const titleRef  = useRef<HTMLTextAreaElement>(null);
@@ -123,6 +170,7 @@ export default function CalendarEntryModal({
   // Sync when entry/date changes
   useEffect(() => {
     setTitle(entry?.node?.title ?? '');
+    setRepeat(null);
     setSelectedDate(entry?.publish_date ?? date);
     setStatus(entry?.status ?? 'draft');
     setAssignedTo(entry?.assigned_to ?? '');
@@ -130,6 +178,7 @@ export default function CalendarEntryModal({
     setNotes(entry?.notes ?? '');
     setProperties(entry?.properties ?? {});
     setError(null);
+    setConfirmDelete(false);
   }, [entry, date]);
 
   // Focus title on open
@@ -139,10 +188,26 @@ export default function CalendarEntryModal({
 
   // Close on Escape
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmDelete) setConfirmDelete(false);
+      else onClose();
+    };
     if (isOpen) document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, confirmDelete]);
+
+  const handleDelete = async () => {
+    if (!entry || !onDelete) return;
+    setIsDeleting(true);
+    setError(null);
+    const err = await onDelete(entry.id);
+    setIsDeleting(false);
+    if (err) {
+      setError(err);
+      setConfirmDelete(false);
+    }
+  };
 
   // Save status effect
   useEffect(() => {
@@ -185,6 +250,22 @@ export default function CalendarEntryModal({
     return () => document.removeEventListener('mousedown', h);
   }, []);
 
+  // Load the post's page into the real editor (and move any old notes into it).
+  const entryId = entry?.id ?? null;
+  useEffect(() => {
+    setPostEditor(null);
+    setEditorError(null);
+    setBodyJSON(null);
+    if (!isOpen || !entryId) return;
+    let alive = true;
+    loadPost(entryId).then((r) => {
+      if (!alive) return;
+      if (r.data) setPostEditor(r.data as PostEditorData);
+      else setEditorError(r.error ?? 'Could not open the page');
+    });
+    return () => { alive = false; };
+  }, [isOpen, entryId]);
+
   // Members for the assignee picker, and whether this user can approve.
   useEffect(() => {
     if (!isOpen) return;
@@ -202,7 +283,7 @@ export default function CalendarEntryModal({
     triggerSaveIndicator();
     setError(null);
     const result = await updateCalendarEntry(entry.id, updates);
-    if (result.data) onUpdated(result.data as CalendarEntryWithNode);
+    if (result.data) onUpdated(result.data as CalendarEntryWithNode, result.pendingMoves);
     else if (result.error) {
       setError(result.error);
       if ('status' in updates) setStatus(entry.status);
@@ -215,7 +296,7 @@ export default function CalendarEntryModal({
     if (!entry) return;
     triggerSaveIndicator();
     const result = await updateCalendarEntry(entry.id, updates);
-    if (result.data) onUpdated(result.data as CalendarEntryWithNode);
+    if (result.data) onUpdated(result.data as CalendarEntryWithNode, result.pendingMoves);
     else if (result.error) setError(result.error);
   }, 800);
 
@@ -223,19 +304,42 @@ export default function CalendarEntryModal({
 
   const handleCreate = (openFullPage = false) => {
     startTransition(async () => {
+      if (repeat && selectedDate) {
+        if (repeat.endsOn && repeat.endsOn < selectedDate) { setError('The end date must be on or after the post date.'); return; }
+        const r = await createSeries({
+          business_id: businessId,
+          title: title.trim() || 'New Page',
+          tags: platform.trim() || null,
+          body: bodyJSON,
+          properties,
+          rule: repeat.rule,
+          starts_on: selectedDate,
+          ends_on: repeat.endsOn,
+          assigned_to: assignedTo || null,
+        });
+        if ('error' in r && r.error) { setError(r.error); return; }
+        const created = (r.data ?? []) as unknown as CalendarEntryWithNode[];
+        for (const e of created) onCreated(e);
+        for (const n of r.nodes ?? []) window.dispatchEvent(new CustomEvent('nexus:node-created', { detail: { node: n } }));
+        if (r.warning) setError(r.warning); else onClose();
+        if (openFullPage && created[0]?.node_id) router.push(`/w/${workspaceSlug}/n/${created[0].node_id}`);
+        return;
+      }
       const result = await createCalendarEntry({
         business_id: businessId,
         title: title.trim() || 'New Page',
         publish_date: selectedDate,
         status: status as any,
         platform: platform.trim() || null,
-        notes: notes.trim() || null,
+        body: bodyJSON,
         properties,
         assigned_to: assignedTo || null,
       });
 
       if (result.data) {
         onCreated(result.data as CalendarEntryWithNode);
+        // Add the post's page to the sidebar without re-rendering the layout.
+        if (result.node) window.dispatchEvent(new CustomEvent('nexus:node-created', { detail: { node: result.node } }));
         onClose();
         if (openFullPage && result.data.node_id) {
           router.push(`/w/${workspaceSlug}/n/${result.data.node_id}`);
@@ -285,13 +389,16 @@ export default function CalendarEntryModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
+    <div className="fixed inset-0 z-[100] flex justify-end">
+      {/* Backdrop: light, so the calendar stays readable beside the panel */}
+      <div className="absolute inset-0 bg-black/30" onClick={onClose} />
 
-      {/* Modal */}
+      {/* Side panel */}
       <div
-        className="relative z-10 w-full max-w-4xl max-h-[90vh] bg-background border border-border rounded-2xl shadow-2xl flex flex-col animate-in fade-in zoom-in-95 duration-150"
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEditMode ? 'Edit post' : 'New post'}
+        className="relative z-10 h-full w-full sm:w-[min(760px,92vw)] bg-background border-l border-border shadow-2xl flex flex-col animate-in slide-in-from-right duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top bar */}
@@ -328,8 +435,40 @@ export default function CalendarEntryModal({
               </span>
             )}
             {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />}
+            {isEditMode && onDelete && (
+              confirmDelete ? (
+                <div className="flex items-center gap-1 animate-in fade-in duration-150">
+                  <span className="text-[12px] text-muted mr-1">Delete this post and its page?</span>
+                  <button
+                    onClick={handleDelete}
+                    disabled={isDeleting}
+                    className="flex items-center gap-1 px-2 py-1 rounded-md text-[12px] font-medium bg-red-500/15 text-red-500 hover:bg-red-500/25 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {isDeleting && <Loader2 className="w-3 h-3 animate-spin" />}
+                    Delete
+                  </button>
+                  <button
+                    onClick={() => setConfirmDelete(false)}
+                    disabled={isDeleting}
+                    className="px-2 py-1 rounded-md text-[12px] text-muted hover:text-foreground hover:bg-hover transition-colors cursor-pointer"
+                  >
+                    Keep
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setConfirmDelete(true)}
+                  title="Delete post"
+                  aria-label="Delete post"
+                  className="w-7 h-7 flex items-center justify-center rounded hover:bg-red-500/10 text-muted hover:text-red-500 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )
+            )}
             <button
               onClick={onClose}
+              aria-label="Close"
               className="w-7 h-7 flex items-center justify-center rounded hover:bg-hover text-muted hover:text-foreground transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -338,7 +477,7 @@ export default function CalendarEntryModal({
         </div>
 
         {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar">
+        <div className="flex-1 overflow-y-auto custom-scrollbar flex flex-col">
 
           {/* Title */}
           <div className="px-8 pt-8 pb-5">
@@ -361,7 +500,7 @@ export default function CalendarEntryModal({
               }}
               placeholder="New page"
               rows={1}
-              className="w-full bg-transparent text-4xl font-bold resize-none outline-none leading-tight placeholder:text-foreground/20 text-foreground overflow-hidden"
+              className="w-full bg-transparent text-3xl font-bold resize-none outline-none leading-tight placeholder:text-foreground/20 text-foreground overflow-hidden"
               style={{ minHeight: '1.25em' }}
             />
             {error && (
@@ -392,6 +531,8 @@ export default function CalendarEntryModal({
                   className="bg-transparent text-[13px] text-foreground outline-none cursor-pointer [color-scheme:dark]"
                 />
               </div>
+
+              {!isEditMode && <RepeatPicker value={repeat} onChange={setRepeat} startsOn={selectedDate} disabled={isSubmitting} />}
 
               {/* Status */}
               <div
@@ -592,20 +733,103 @@ export default function CalendarEntryModal({
           {/* Divider */}
           <div className="h-px bg-border/50 mx-6 my-2" />
 
-          {/* Rich editor area */}
-          <div className="px-8 py-4 flex-1">
-            <MiniEditor
-              content={notes || ''}
-              placeholder={
-                isEditMode
-                  ? "Add notes or content… Type '/' for commands"
-                  : "Type '/' for commands, or add notes below."
-              }
-              onChange={(text) => {
-                setNotes(text);
-                update('notes', text || null);
-              }}
-            />
+          {/* Per-channel versions (edit mode) */}
+          {isEditMode && entry && (
+            <details className="mx-8 mb-2 group/channels">
+              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
+                Channels
+              </summary>
+              <div className="pt-2">
+                <ChannelVariants key={entry.id} entryId={entry.id} />
+              </div>
+            </details>
+          )}
+          {isEditMode && entry && (
+            <div className="mx-8 mb-2">
+              <TemplatePicker businessId={businessId} entryId={entry.id} defaultDate={entry.publish_date} onCreated={onCreated} align="left" />
+            </div>
+          )}
+
+          {/* Results (edit mode, published or past posts) */}
+          {isEditMode && entry && shouldShowResults(status, selectedDate) && (
+            <details className="mx-8 mb-2 group/results" open={status === 'published'}>
+              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
+                Results
+              </summary>
+              <div className="pt-2">
+                <PostResults entryId={entry.id} platform={platform || null} status={status} publishDate={selectedDate} />
+              </div>
+            </details>
+          )}
+
+          {/* Client review links (edit mode) */}
+          {isEditMode && entry && (
+            <details className="mx-8 mb-2 group/review">
+              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">
+                Client review
+              </summary>
+              <div className="pt-2">
+                <ReviewLinkPanel entryId={entry.id} />
+              </div>
+            </details>
+          )}
+
+          {/* Suggested edits (edit mode) */}
+          {isEditMode && entry && (
+            <details className="mx-8 mb-2 group/suggestions">
+              <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1 flex items-center gap-1.5">
+                Suggestions
+                {openSuggestionCount > 0 && (
+                  <span className="rounded-full bg-cta text-cta-foreground px-1.5 text-[10px] font-semibold leading-4">
+                    {openSuggestionCount}
+                  </span>
+                )}
+              </summary>
+              <div className="pt-2">
+                <SuggestionsPanel entryId={entry.id} onOpenCountChange={setOpenSuggestionCount} />
+              </div>
+            </details>
+          )}
+
+          {/* Post history (edit mode) */}
+          {isEditMode && entry && <HistoryDetails entryId={entry.id} />}
+
+          {/* Body: the post's page (edit) or a draft that becomes the page (create) */}
+          <div className="px-8 py-4 flex-1 min-h-[45vh] [&_.ProseMirror]:min-h-[40vh] [&_.ProseMirror]:outline-none">
+            {isEditMode ? (
+              editorError ? (
+                <p className="text-[13px] text-red-500">{editorError}</p>
+              ) : postEditor ? (
+                <>
+                  {postEditor.leftoverNotes && (
+                    <div className="mb-4 rounded-lg border border-border bg-foreground/[0.03] p-3">
+                      <p className="text-[11px] font-medium uppercase tracking-wide text-muted mb-1">Old notes</p>
+                      <p className="text-[13px] text-foreground/70 whitespace-pre-wrap">{postEditor.leftoverNotes}</p>
+                    </div>
+                  )}
+                  <NexusEditor
+                    key={postEditor.nodeId}
+                    nodeId={postEditor.nodeId}
+                    businessId={postEditor.businessId}
+                    initialContent={postEditor.initialContent}
+                    initialSnapshot={postEditor.snapshot as any}
+                    userName={postEditor.userName}
+                    userColor={postEditor.userColor}
+                  />
+                </>
+              ) : (
+                <EditorSkeleton />
+              )
+            ) : (
+              <MiniEditor
+                content={notes || ''}
+                placeholder="Write the post, or type '/' for commands"
+                onChange={(text, json) => {
+                  setNotes(text);
+                  setBodyJSON(json);
+                }}
+              />
+            )}
           </div>
         </div>
 
@@ -634,8 +858,8 @@ export default function CalendarEntryModal({
                 className={cn(
                   'flex items-center gap-2 px-5 py-2 rounded-xl text-[13px] font-bold transition-all',
                   isSubmitting
-                    ? 'bg-cta/50 text-white cursor-not-allowed'
-                    : 'bg-white text-black hover:bg-white/90 shadow-sm cursor-pointer'
+                    ? 'bg-cta/50 text-cta-foreground cursor-not-allowed'
+                    : 'bg-cta text-cta-foreground hover:bg-cta/90 shadow-sm cursor-pointer'
                 )}
               >
                 {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -646,5 +870,16 @@ export default function CalendarEntryModal({
         )}
       </div>
     </div>
+  );
+}
+
+/** Loads a post's history only when the section is opened. */
+function HistoryDetails({ entryId }: { entryId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="mx-8 mb-2" onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary className="text-[12px] text-muted hover:text-foreground cursor-pointer select-none py-1">History</summary>
+      <div className="pt-2">{open && <PostHistory entryId={entryId} />}</div>
+    </details>
   );
 }

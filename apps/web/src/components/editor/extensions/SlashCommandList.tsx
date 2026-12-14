@@ -24,6 +24,7 @@ import {
   FileText,
   UserRound,
   ChevronRight,
+  CalendarDays,
 } from 'lucide-react';
 
 const CommandsList = forwardRef((props: any, ref) => {
@@ -77,6 +78,7 @@ const CommandsList = forwardRef((props: any, ref) => {
       case 'Audio':           return Volume2;
       case 'Code':            return Code;
       case 'File':            return File;
+      case 'Content calendar': return CalendarDays;
       case 'Mention a person': return UserRound;
       default:                return Type;
     }
